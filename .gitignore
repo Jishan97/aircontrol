@@ -1,0 +1,19 @@
+.build/
+build/
+.swiftpm/
+*.xcodeproj
+DerivedData/
+.DS_Store
+
+# Release artifacts and secrets
+dist/
+*.dmg
+*.zip
+*.dSYM/
+*.p12
+*.cer
+*.key
+.env
+
+# Private working notes (plans, QA, release steps)
+notes/
