@@ -336,14 +336,23 @@ public final class RadialShortcutWheelController: ObservableObject {
     }
 
     private var outsideClickLocalMonitor: Any?
+    private var lastOutsideDismissUptime: TimeInterval = -1
+
+    /// True right after a click outside closed the wheel. A button that toggles the wheel and was
+    /// pressed by that same click should then stay closed instead of reopening it.
+    public var wasJustDismissedByOutsideClick: Bool {
+        lastOutsideDismissUptime >= 0 && ProcessInfo.processInfo.systemUptime - lastOutsideDismissUptime < 0.35
+    }
 
     private func installOutsideClickMonitor() {
         removeOutsideClickMonitor()
         // Clicks in AirControl's own windows don't reach a global monitor.
         outsideClickLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
-                if let self, self.isWheelVisible, event.window !== self.wheelPanel {
+                // The orb's own × button closes the wheel itself; don't close here and let it reopen.
+                if let self, self.isWheelVisible, event.window !== self.wheelPanel, event.window !== self.orbPanel {
                     self.closeWheel()
+                    self.lastOutsideDismissUptime = ProcessInfo.processInfo.systemUptime
                 }
             }
             return event

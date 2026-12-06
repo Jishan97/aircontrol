@@ -2,6 +2,8 @@ import Darwin
 import Foundation
 import os
 
+#if DEBUG
+
 /// Detects main-thread stalls and records *where* the main thread was stuck.
 ///
 /// A background thread pings the main queue every ~15 ms. When a ping goes unanswered for longer
@@ -234,3 +236,23 @@ final class MainThreadWatchdog: @unchecked Sendable {
         return result
     }
 }
+
+#else
+
+/// Release builds: no stall sampling at all (no thread suspension, no Mach thread APIs in the
+/// binary). Same API as the debug watchdog so call sites don't change.
+final class MainThreadWatchdog: @unchecked Sendable {
+    struct Stall: Sendable {
+        let durationMs: Double
+        let section: String
+        let frames: [String]
+    }
+
+    init(stallThreshold: TimeInterval = 0.07, onStall: @escaping @Sendable (Stall) -> Void) {}
+    @MainActor func start() {}
+    @MainActor func stop() {}
+    @inline(__always) func enter(_ section: StaticString) {}
+    @inline(__always) func leave() {}
+}
+
+#endif

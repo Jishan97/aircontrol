@@ -67,4 +67,20 @@ struct HandFrameTests {
             #expect(abs(r2 - 0.25) < 1e-6)
         }
     }
+
+    @Test("Edge-on hand with the wrist out of view still reads as narrow")
+    func edgeOnHandWithoutWristIsNarrow() {
+        // Knuckles almost on top of each other (hand turned sideways), wrist below the frame.
+        let joints: [HandJointName: HandJoint] = [
+            .indexMCP: HandJoint(x: 0.500, y: 0.500, confidence: 0.9),
+            .middleMCP: HandJoint(x: 0.503, y: 0.500, confidence: 0.9),
+            .littleMCP: HandJoint(x: 0.508, y: 0.502, confidence: 0.9),
+            .middlePIP: HandJoint(x: 0.503, y: 0.440, confidence: 0.9),
+        ]
+        let frame = HandFrame(timestamp: 0, joints: joints, inferenceDurationMs: 0)
+        let ratio = frame.palmWidthRatio(minConfidence: 0.35) ?? 0
+        #expect(ratio < 0.14)
+        #expect(frame.wristOrEstimate(minConfidence: 0.35) == nil)
+    }
 }
+

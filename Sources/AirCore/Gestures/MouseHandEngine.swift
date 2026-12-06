@@ -323,7 +323,48 @@ public struct MouseHandEngine: Sendable {
         self.aimAssist = AimAssistController(config: config.aimAssistStrength.config)
     }
 
-    public mutating func setLocked(_ locked: Bool) {
+    /// Closes a hand-opened wheel from outside (e.g. Esc), returning the pointer to where it opened.
+    /// Returns true if a wheel was open.
+    @discardableResult
+    public mutating func cancelOpenWheel() -> Bool {
+        var cancelled = false
+        if case .wheelOpen(let center) = radialPinchState {
+            returnPointerFromWheel(center)
+            radialPinchState = .open
+            requireOpenPinch = true
+            cancelled = true
+        }
+        if case .radialOpen(let center) = rightState {
+            returnPointerFromWheel(center)
+            rightState = .open
+            requireOpenRight = true
+            cancelled = true
+        }
+        if cancelled {
+            tracker.liftHand()
+            filter.reset()
+        }
+        return cancelled
+    }
+
+    /// Locking ends whatever was in progress first: a held drag is released (so the mouse button
+    /// isn't left down while locked), an open wheel is cancelled and scrolling stops.
+    @discardableResult
+    public mutating func setLocked(_ locked: Bool) -> [GestureEvent] {
+        var events: [GestureEvent] = []
+        if locked {
+            if case .dragging(let lastPoint, _) = leftState {
+                events.append(.leftDragEnded(lastPoint))
+            }
+            if cancelOpenWheel() {
+                events.append(.radialMenuCancelled)
+            }
+            leftState = .open
+            rightState = .open
+            radialPinchState = .open
+            scrollOrigin = nil
+            targetScrollVelocity = .zero
+        }
         isLocked = locked
         fistHoldStart = nil
         fistHandledLatch = false
@@ -337,6 +378,7 @@ public struct MouseHandEngine: Sendable {
         aimAssist.reset()
         isAimLocked = false
         lockedHighlight = nil
+        return events
     }
 
     public mutating func seedCursor(_ point: CGPoint) {
@@ -759,6 +801,11 @@ public struct MouseHandEngine: Sendable {
                     && (metrics.indexExtensionRatio ?? 0.0) >= effectiveIndexReleaseThreshold
                 if pinchReleased || indexLifted {
                     radialPinchState = .open
+                    if !pinchReleased {
+                        // Index lifted while the thumb is still near it: the thumb must open before
+                        // another 👌 counts, or the wheel would bloom right after this click.
+                        requireOpenPinch = true
+                    }
                     if indexDipped {
                         // Quick 👌 tap released before the wheel bloomed: the index dipped, so the user meant
                         // a click. Hand off to the normal dip-release path (click / double-click / 3× dictate).
@@ -1125,6 +1172,7 @@ public struct MouseHandEngine: Sendable {
             } else if held >= config.dragHoldDuration {
                 let smoothed = filter.filter(point: rawAnchor, timestamp: timestamp)
                 tracker.sensitivity = config.sensitivity
+                tracker.reachProfile = config.reachProfile
                 tracker.reset(cursorPosition: lockedCursor)
                 _ = tracker.update(
                     normalizedAnchor: smoothed,
@@ -1178,6 +1226,7 @@ public struct MouseHandEngine: Sendable {
                 }
             } else {
                 tracker.sensitivity = config.sensitivity
+                tracker.reachProfile = config.reachProfile
                 let smoothed = filter.filter(point: rawAnchor, timestamp: timestamp)
                 let nextCursor = tracker.update(
                     normalizedAnchor: smoothed,
@@ -1217,7 +1266,21 @@ public struct MouseHandEngine: Sendable {
             case .dipped(let startTime, let lockedCursor):
                 let held = timestamp - startTime
                 let lifted = (metrics.pinkyExtensionRatio != nil) && (metrics.pinkyExtensionRatio! >= config.pinkyReleaseThreshold)
-                if lifted {
+                // The pinky can't be read any more (ring curled back into pointing ☝️), or the hand
+                // left the open pose in Index Finger mode: drop the pinky hold instead of freezing the
+                // pointer until the whole hand opens again.
+                let pinkyUnreadable = metrics.pinkyExtensionRatio == nil || (isIndexFingerMode && !metrics.isOpenHand)
+                if pinkyUnreadable {
+                    rightDipUnreadableSince = rightDipUnreadableSince ?? timestamp
+                } else {
+                    rightDipUnreadableSince = nil
+                }
+                let abandoned = pinkyUnreadable && timestamp - (rightDipUnreadableSince ?? timestamp) > 0.15
+                if abandoned {
+                    rightState = .open
+                    rightDipUnreadableSince = nil
+                    requireOpenRight = true
+                } else if lifted {
                     if held >= config.minDipDuration {
                         events.append(.rightClick(lockedCursor))
                         flashState = (.rightClicked, timestamp + 0.22)
@@ -1365,6 +1428,8 @@ public struct MouseHandEngine: Sendable {
         tracker.syncCursorPosition(back)
     }
 
+    private var rightDipUnreadableSince: TimeInterval?
+
     /// Fist holds (lock / unlock) survive a brief flicker of the fist pose.
     private static let fistFlickerGrace: TimeInterval = 0.15
     private var fistLostAt: TimeInterval?
@@ -1387,9 +1452,13 @@ public struct MouseHandEngine: Sendable {
             return GestureUpdate(
                 cursorPosition: currentCursor,
                 visualState: held,
-                progress: held == .radialMenu ? 1.0 : 0,
+                progress: (held == .radialMenu || held == .dragging) ? 1.0 : 0,
                 events: []
             )
+        }
+        if fistHoldStart != nil, let seen = lastHandSeenAt, timestamp - seen <= Self.missingHandGrace {
+            // One dropped frame mid fist-hold must not throw away lock/unlock progress.
+            return GestureUpdate(cursorPosition: currentCursor, visualState: isLocked ? .locked : .clutched, progress: 0, events: [])
         }
         isBridgingMissingHand = false
         lastHandSeenAt = nil

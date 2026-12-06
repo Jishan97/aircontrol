@@ -107,7 +107,7 @@ public enum CursorController {
     /// user's real mouse/trackpad apart from our own synthetic pointer.
     private static func postMarked(_ event: CGEvent) {
         event.setIntegerValueField(.eventSourceUserData, value: PhysicalInputMonitor.syntheticEventMarker)
-        if event.type != .keyDown && event.type != .keyUp && event.type != .flagsChanged {
+        if event.type == .mouseMoved || event.type == .leftMouseDragged {
             let point = event.location
             let now = ProcessInfo.processInfo.systemUptime
             lastSyntheticPointer.withLock { $0 = (point, now) }

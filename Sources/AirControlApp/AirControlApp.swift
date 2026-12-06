@@ -76,14 +76,11 @@ final class PerfLog {
     private var lastTick: TimeInterval?
     private var tickGapMax = 0.0
     private var lastCPU = PerfLog.cpuSeconds()
-    private nonisolated let url: URL = {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/AirControl", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("perf.log")
-    }()
+    private nonisolated let url: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/AirControl/perf.log")
 
     func recordFrame(handSeen: Bool, visionMs: Double, mainMs: Double) {
+        guard Diagnostics.isEnabled else { return }
         frames += 1
         if handSeen { hands += 1 }
         visionSum += visionMs
@@ -95,6 +92,7 @@ final class PerfLog {
 
     /// Called from the 120 Hz cursor timer: a long gap means the main thread was blocked.
     func recordTick() {
+        guard Diagnostics.isEnabled else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let lastTick { tickGapMax = max(tickGapMax, (now - lastTick) * 1000) }
         lastTick = now
@@ -156,6 +154,11 @@ final class PerfLog {
 
     private nonisolated static func write(_ line: String, to url: URL) {
         guard let data = line.data(using: .utf8) else { return }
+        // Created only when diagnostics actually write something; owner-only permissions.
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
         if let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil, size > 1_000_000 {
             try? FileManager.default.removeItem(at: url)
         }
@@ -164,7 +167,7 @@ final class PerfLog {
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: data)
         } else {
-            try? data.write(to: url)
+            FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600])
         }
     }
 
@@ -258,6 +261,12 @@ final class AppUpdater {
 
     var isAvailable: Bool { controller != nil }
 
+    /// The user's choice (Sparkle asks once; this toggle changes it later).
+    var automaticallyChecks: Bool {
+        get { controller?.updater.automaticallyChecksForUpdates ?? false }
+        set { controller?.updater.automaticallyChecksForUpdates = newValue }
+    }
+
     func checkForUpdates() {
         controller?.checkForUpdates(nil)
     }
@@ -265,7 +274,7 @@ final class AppUpdater {
 
 /// Developer diagnostics (Lab tab, perf log + stall watchdog, session recording, gesture trace).
 /// Always on in debug builds; in release builds only if enabled with
-/// `defaults write com.aircontrol.app AirControl.diagnostics -bool YES`.
+/// `defaults write lol.tinychaos.aircontrol AirControl.diagnostics -bool YES`.
 enum Diagnostics {
     static let isEnabled: Bool = {
         #if DEBUG
@@ -318,8 +327,8 @@ final class SpikeRuntime: ObservableObject {
 
     @Published var movementMode: PointerMovementMode = .mouseHand {
         didSet {
+            releaseActiveGestures() // first: dispatches e.g. a drag release before state is reset
             seedCursorState()
-            releaseActiveGestures()
         }
     }
     @Published var clickMode: ClickMode = .pinch {
@@ -362,7 +371,14 @@ final class SpikeRuntime: ObservableObject {
     private var lastHandSeenUptime: TimeInterval = 0
     private static let idleAfterNoHand: TimeInterval = 3.0
     /// Camera was switched off because the screen slept or the user session was locked.
-    private var captureSuspendedForSleep = false
+    /// Why the camera is suspended (screen asleep, system asleep, screen locked, user switched
+    /// away). It resumes only when every reason has cleared: waking the display while the Mac is
+    /// still locked must not turn the camera back on.
+    private var captureSuspensionReasons: Set<String> = []
+    /// Bumped whenever a capture session starts or is torn down; callbacks from older sessions are ignored.
+    private var captureGeneration: UInt64 = 0
+    private var captureSuspendedForSleep: Bool { !captureSuspensionReasons.isEmpty }
+    private var screenLockObservers: [NSObjectProtocol] = []
     private var screenSleepObserver: NSObjectProtocol?
     private var sessionResignObserver: NSObjectProtocol?
     private var sessionActiveObserver: NSObjectProtocol?
@@ -672,23 +688,40 @@ final class SpikeRuntime: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.perfLog.resetTicks()
-                self?.resumeCaptureAfterSleep()
+                self?.resumeCaptureAfterSleep("screen")
             }
         }
         screenSleepObserver = workspaceCenter.addObserver(
             forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.suspendCaptureForSleep() }
+            MainActor.assumeIsolated { self?.suspendCaptureForSleep("screen") }
         }
         sessionResignObserver = workspaceCenter.addObserver(
             forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.suspendCaptureForSleep() }
+            MainActor.assumeIsolated { self?.suspendCaptureForSleep("session") }
         }
         sessionActiveObserver = workspaceCenter.addObserver(
             forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.resumeCaptureAfterSleep() }
+            MainActor.assumeIsolated { self?.resumeCaptureAfterSleep("session") }
+        }
+        for (name, sleeping) in [(NSWorkspace.willSleepNotification, true), (NSWorkspace.didWakeNotification, false)] {
+            screenLockObservers.append(workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    if sleeping { self?.suspendCaptureForSleep("system") } else { self?.resumeCaptureAfterSleep("system") }
+                }
+            })
+        }
+        // Locking the screen (⌃⌘Q, Apple menu) doesn't post a workspace notification; macOS
+        // announces it on the distributed center. The camera stays off until unlocked.
+        let distributed = DistributedNotificationCenter.default()
+        for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            screenLockObservers.append(distributed.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    if locked { self?.suspendCaptureForSleep("locked") } else { self?.resumeCaptureAfterSleep("locked") }
+                }
+            })
         }
         screenParametersObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -698,6 +731,7 @@ final class SpikeRuntime: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.cachedPrimaryScreenHeight = nil
+                CursorMapper.invalidateDisplayCache()
                 // Re-bind the display link to the (possibly new) primary screen.
                 if self.tickDriver.isRunning {
                     self.perfLog.resetTicks()
@@ -714,6 +748,7 @@ final class SpikeRuntime: ObservableObject {
             let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier ?? 0
             MainActor.assumeIsolated {
                 self?.frontmostPID = pid
+                self?.cachedWindowTargets = [] // targets belong to the previous app's window
             }
         }
         if let rawReach = UserDefaults.standard.string(forKey: "AirControl.reachProfile"),
@@ -766,15 +801,21 @@ final class SpikeRuntime: ObservableObject {
         radialWheel.onRequestUnlock = { [weak self] in
             self?.setHandLocked(false)
         }
-        installEventMonitors()
+        // Key monitors are installed only while tracking (see setTracking).
         installPermissionMonitoring()
     }
 
     func setHandLocked(_ locked: Bool) {
-        mouseHandEngine.setLocked(locked)
+        let cleanup = mouseHandEngine.setLocked(locked)
+        if driveCursor && accessibilityTrusted {
+            for event in cleanup { CursorController.dispatch(event) } // e.g. release a held drag
+        }
         isHandLocked = locked
         radialWheel.isLocked = locked
         if locked {
+            isDragging = false
+            radialOpenPoint = nil
+            cursorOverlay.hide()
             resetScrollMotion()
             radialWheel.closeWheel()
             targetHighlightOverlay.hide()
@@ -807,6 +848,9 @@ final class SpikeRuntime: ObservableObject {
     }
 
     func openRadialWheelNearCursor() {
+        // The mouse-down that pressed this button already closed the wheel (outside click):
+        // treat the button as "close", don't immediately reopen it.
+        if radialWheel.wasJustDismissedByOutsideClick { return }
         if radialWheel.isWheelVisible {
             radialWheel.closeWheel()
         } else {
@@ -822,6 +866,10 @@ final class SpikeRuntime: ObservableObject {
         if !isTracking {
             setTracking(true)
         }
+        // Calibration needs every frame: leave battery-saver mode.
+        isIdleSaving = false
+        captureService.setReducedRate(false)
+        lastHandSeenUptime = ProcessInfo.processInfo.systemUptime
         calibrationSession.start()
         calibrationPhase = calibrationSession.phase
     }
@@ -869,7 +917,7 @@ final class SpikeRuntime: ObservableObject {
         if accessibilityTrusted && !wasTrusted {
             // Global key monitors registered before Accessibility was granted receive nothing:
             // re-register so hotkeys, Esc and the typing pause work without a relaunch.
-            reinstallEventMonitors()
+            if isTracking { reinstallEventMonitors() }
         }
         availableCameras = CameraCaptureService.availableCameras()
         if selectedCameraID.isEmpty, let saved = UserDefaults.standard.string(forKey: "AirControl.cameraID"),
@@ -879,8 +927,10 @@ final class SpikeRuntime: ObservableObject {
         if !availableCameras.contains(where: { $0.id == selectedCameraID }), let first = availableCameras.first {
             selectedCameraID = first.id
         }
-        dictationApps = CursorController.detectDictationApps()
-        aiAvailability = OnDeviceCommandPlanner.availability()
+        if FeatureFlags.commandBar {
+            dictationApps = CursorController.detectDictationApps()
+            aiAvailability = OnDeviceCommandPlanner.availability()
+        }
 
         if !accessibilityTrusted && driveCursor {
             driveCursor = false
@@ -922,9 +972,10 @@ final class SpikeRuntime: ObservableObject {
             refreshStudioWindowVisibility()
             isTracking = true
             syncShortcutOverlayVisibility()
+            reinstallEventMonitors()
             startCapture()
         } else {
-            captureSuspendedForSleep = false
+            captureSuspensionReasons.removeAll()
             isTracking = false
             driveCursor = false
             syncShortcutOverlayVisibility()
@@ -937,9 +988,13 @@ final class SpikeRuntime: ObservableObject {
             isLowLight = false
             isTypingGuardEngaged = false
             gestureStateText = "Idle"
+            captureGeneration &+= 1
+            _ = frameMailbox.take()
             releaseActiveGestures()
             stopInterpolationLoop()
             captureService.stop()
+            removeEventMonitors()
+            if isRecordingSession { isRecordingSession = false }
         }
     }
 
@@ -952,11 +1007,17 @@ final class SpikeRuntime: ObservableObject {
         isTickPaused = false
         captureService.setReducedRate(false)
         tickDriver.setPaused(false)
+        captureGeneration &+= 1
+        let generation = captureGeneration
         captureService.start(deviceID: deviceID, onLightingChange: { [weak self] lowLight in
-            Task { @MainActor [weak self] in self?.isLowLight = lowLight }
+            Task { @MainActor [weak self] in
+                guard let self, self.captureGeneration == generation else { return }
+                self.isLowLight = lowLight
+            }
         }, onInterruption: { [weak self] reason in
             Task { @MainActor [weak self] in
-                guard let self, self.isTracking else { return }
+                // Ignore late notices from a camera session that has since been replaced.
+                guard let self, self.isTracking, self.captureGeneration == generation else { return }
                 // Stop cleanly instead of looking "on" with no camera behind it.
                 self.setTracking(false)
                 self.refreshStatus()
@@ -974,9 +1035,13 @@ final class SpikeRuntime: ObservableObject {
 
     /// Screen asleep or session locked: nobody can be gesturing, so turn the camera (and its
     /// green light) off, and bring it back when the user returns.
-    private func suspendCaptureForSleep() {
-        guard isTracking, !captureSuspendedForSleep else { return }
-        captureSuspendedForSleep = true
+    private func suspendCaptureForSleep(_ reason: String) {
+        guard isTracking else { return }
+        let alreadySuspended = captureSuspendedForSleep
+        captureSuspensionReasons.insert(reason)
+        guard !alreadySuspended else { return }
+        captureGeneration &+= 1
+        _ = frameMailbox.take()
         releaseActiveGestures()
         handDetected = false
         captureService.stop()
@@ -984,10 +1049,10 @@ final class SpikeRuntime: ObservableObject {
         stopInterpolationLoop()
     }
 
-    private func resumeCaptureAfterSleep() {
+    private func resumeCaptureAfterSleep(_ reason: String) {
         guard captureSuspendedForSleep else { return }
-        captureSuspendedForSleep = false
-        guard isTracking else { return }
+        captureSuspensionReasons.remove(reason)
+        guard !captureSuspendedForSleep, isTracking else { return }
         perfLog.resetTicks()
         seedCursorState()
         startCapture()
@@ -1439,7 +1504,8 @@ final class SpikeRuntime: ObservableObject {
     }
 
     private func handleFrame(_ frame: HandFrame?, fps: Double, inferenceMs: Double) {
-        guard isTracking else { return }
+        // A frame queued just before sleep/lock/stop must not click or show overlays afterwards.
+        guard isTracking, !captureSuspendedForSleep else { return }
         // Same clock as `CMSampleBuffer` presentation timestamps (host uptime), never wall-clock time.
         let uptime = ProcessInfo.processInfo.systemUptime
         if uptime - lastHUDUpdateTime >= 0.25 {
@@ -1481,6 +1547,7 @@ final class SpikeRuntime: ObservableObject {
             if !CursorController.isAccessibilityTrusted() {
                 refreshStatus() // turns cursor driving off and starts permission polling
                 gestureStateText = "Accessibility permission was turned off"
+                lastActionText = "Accessibility permission was turned off"
                 return
             }
         }
@@ -1905,10 +1972,12 @@ final class SpikeRuntime: ObservableObject {
         }
         // …and no per-display-frame loop while no hand is in view (locked or not: there is
         // nothing to move or draw). It resumes on the first frame with a hand.
-        if noHand != isTickPaused {
-            isTickPaused = noHand
-            tickDriver.setPaused(noHand)
-            if !noHand {
+        // Also idle while gestures are paused for typing or the real mouse.
+        let pauseTick = noHand || isTypingGuardEngaged
+        if pauseTick != isTickPaused {
+            isTickPaused = pauseTick
+            tickDriver.setPaused(pauseTick)
+            if !pauseTick {
                 lastInterpolationTickTime = 0
                 perfLog.resetTicks() // the paused gap is not a stall
             }
@@ -1970,11 +2039,16 @@ final class SpikeRuntime: ObservableObject {
     }
 
     private func reinstallEventMonitors() {
+        removeEventMonitors()
+        installEventMonitors()
+    }
+
+    /// Least privilege: no system-wide key monitoring while AirControl isn't tracking.
+    private func removeEventMonitors() {
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         globalMonitor = nil
         localMonitor = nil
-        installEventMonitors()
     }
 
     private func installEventMonitors() {
@@ -2039,14 +2113,17 @@ final class SpikeRuntime: ObservableObject {
         }
         if radialWheel.isWheelVisible {
             radialWheel.closeWheel()
-            if radialOpenPoint != nil { snapCursorBackFromWheel() }
+            if radialOpenPoint != nil {
+                mouseHandEngine.cancelOpenWheel() // or the engine stays in "wheel" mode with no wheel
+                snapCursorBackFromWheel()
+            }
         }
         if commandBar.isVisible {
             commandBar.close(reason: "Esc")
         }
-        if stopHandControl && driveCursor {
-            driveCursor = false
-            lastActionText = "Hand control stopped (⌃⌥Esc)"
+        if stopHandControl && isTracking {
+            setTracking(false) // stops hand control and turns the camera off
+            lastActionText = "AirControl stopped (⌃⌥Esc)"
         }
     }
 
@@ -2130,7 +2207,12 @@ struct AirControlApp: App {
 
         MenuBarExtra("AirControl", systemImage: runtime.isTracking ? "hand.raised.fill" : "hand.point.up.left") {
             Button(runtime.isTracking ? "Stop AirControl" : "Start AirControl") {
-                runtime.togglePower()
+                // "Stop" must always turn the camera off, even in camera-only mode.
+                if runtime.isTracking {
+                    runtime.setTracking(false)
+                } else {
+                    runtime.togglePower()
+                }
             }
             Toggle("Drive Mouse Cursor", isOn: $runtime.driveCursor)
                 .disabled(!runtime.isTracking || !runtime.accessibilityTrusted)
@@ -2141,7 +2223,7 @@ struct AirControlApp: App {
                 Text("Low light: gestures work better with more light")
             }
             if runtime.isTracking && runtime.driveCursor {
-                Button(runtime.isHandLocked ? "Unlock Hand Control" : "Lock Hand Control (Sleep)") {
+                Button(runtime.isHandLocked ? "Unlock Hand Control" : "Lock Hand Control") {
                     runtime.setHandLocked(!runtime.isHandLocked)
                 }
             }
@@ -2170,6 +2252,10 @@ struct AirControlApp: App {
                 Button("Check for Updates…") {
                     runtime.updater.checkForUpdates()
                 }
+                Toggle("Check for Updates Automatically", isOn: Binding(
+                    get: { runtime.updater.automaticallyChecks },
+                    set: { runtime.updater.automaticallyChecks = $0 }
+                ))
             }
             Divider()
             Button("Open Radial Wheel (⌃⌥R)") {
@@ -2763,9 +2849,12 @@ struct AirControlStudioView: View {
             )
 
             gestureTraceSection
-            commandBarSection
-            fnSimulationSection
-            aiBenchmarkSection
+            // Unfinished features stay unreachable even with diagnostics on.
+            if FeatureFlags.commandBar {
+                commandBarSection
+                fnSimulationSection
+                aiBenchmarkSection
+            }
         }
     }
 

@@ -24,6 +24,8 @@ public final class SessionRecorder: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.aircontrol.session-recorder", qos: .utility)
     private var handle: FileHandle?
     private let encoder = JSONEncoder()
+    private var bytesWritten = 0
+    public static let maxBytes = 25 * 1024 * 1024
 
     public init() {}
 
@@ -40,10 +42,14 @@ public final class SessionRecorder: @unchecked Sendable {
         let url = dir.appendingPathComponent("session-\(stamp).jsonl")
         queue.async { [self] in
             try? handle?.close()
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: url.path, contents: Data("# \(header)\n".utf8))
+            try? FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+            )
+            let headerData = Data("# \(header)\n".utf8)
+            FileManager.default.createFile(atPath: url.path, contents: headerData, attributes: [.posixPermissions: 0o600])
             handle = try? FileHandle(forWritingTo: url)
             _ = try? handle?.seekToEnd()
+            bytesWritten = headerData.count
         }
         return url
     }
@@ -52,7 +58,14 @@ public final class SessionRecorder: @unchecked Sendable {
         queue.async { [self] in
             guard let handle, var data = try? encoder.encode(frame) else { return }
             data.append(0x0A)
+            // Hard cap so a forgotten recording can't fill the disk (~10 minutes of tracking).
+            guard bytesWritten + data.count <= Self.maxBytes else {
+                try? handle.close()
+                self.handle = nil
+                return
+            }
             try? handle.write(contentsOf: data)
+            bytesWritten += data.count
         }
     }
 

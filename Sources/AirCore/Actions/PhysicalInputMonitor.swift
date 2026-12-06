@@ -112,7 +112,10 @@ public final class PhysicalInputMonitor: @unchecked Sendable {
         }
         if event.getIntegerValueField(.eventSourceUserData) == Self.syntheticEventMarker { return }
         if event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid()) { return }
-        if CursorController.isRecentSyntheticPointerLocation(event.location) { return }
+        // Position check only for pointer *moves*: a real click or scroll happens exactly where our
+        // pointer already is, and must still count as the user taking over.
+        if type == .mouseMoved || type == .leftMouseDragged,
+           CursorController.isRecentSyntheticPointerLocation(event.location) { return }
         let now = ProcessInfo.processInfo.systemUptime
         state.withLock { $0.lastPhysicalUptime = now }
     }

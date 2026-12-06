@@ -514,6 +514,30 @@ struct MouseHandEngineTests {
         #expect(committed.cursorPosition == seed)
     }
 
+    @Test("Locking or Esc closes an open wheel and puts the pointer back")
+    func lockAndEscCloseTheWheel() {
+        func openWheel() -> (MouseHandEngine, CGPoint) {
+            var engine = MouseHandEngine(config: MouseHandConfig(enableRadialHold: true))
+            let seed = CGPoint(x: 520, y: 360)
+            _ = engine.process(frame: makeFrame(timestamp: 0.00, indexRatio: 0.92, pinkyRatio: 0.85), displayBounds: bounds, seedCursor: seed, timestamp: 0.00)
+            _ = engine.process(frame: makeFrame(timestamp: 0.04, indexRatio: 0.92, pinkyRatio: 0.44), displayBounds: bounds, seedCursor: seed, timestamp: 0.04)
+            _ = engine.process(frame: makeFrame(timestamp: 0.40, indexRatio: 0.92, pinkyRatio: 0.44), displayBounds: bounds, seedCursor: seed, timestamp: 0.40)
+            _ = engine.process(frame: makeFrame(timestamp: 0.44, y: 0.44, indexRatio: 0.92, pinkyRatio: 0.44), displayBounds: bounds, seedCursor: seed, timestamp: 0.44)
+            return (engine, seed)
+        }
+        var (locked, seed) = openWheel()
+        let cleanup = locked.setLocked(true)
+        #expect(cleanup.contains(.radialMenuCancelled))
+
+        var (escaped, _) = openWheel()
+        let firstCancel = escaped.cancelOpenWheel()
+        let secondCancel = escaped.cancelOpenWheel()
+        #expect(firstCancel)
+        #expect(!secondCancel) // nothing left open
+        let after = escaped.process(frame: makeFrame(timestamp: 0.48, y: 0.44, indexRatio: 0.92, pinkyRatio: 0.44), displayBounds: bounds, seedCursor: seed, timestamp: 0.48)
+        #expect(after.visualState != .radialMenu)
+    }
+
     @Test("A single missing frame doesn't cancel an open wheel; a longer dropout does")
     func briefHandDropoutIsBridged() {
         var engine = MouseHandEngine(config: MouseHandConfig(enableRadialHold: true))

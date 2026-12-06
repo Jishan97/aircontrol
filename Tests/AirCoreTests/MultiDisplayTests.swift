@@ -33,4 +33,10 @@ struct MultiDisplayTests {
         #expect(laptop.contains(clamped))
         #expect(clamped.x == 1500)
     }
+
+    @Test func slidingAlongTheTopEdgeCrossesOntoTheNextDisplay() {
+        let topAligned = CGRect(x: 1512, y: 0, width: 2560, height: 1440)
+        let clamped = CursorMapper.clampToScreens(CGPoint(x: 1530, y: -2), primary: laptop, displays: [laptop, topAligned], from: CGPoint(x: 1500, y: 5))
+        #expect(topAligned.contains(clamped))
+    }
 }

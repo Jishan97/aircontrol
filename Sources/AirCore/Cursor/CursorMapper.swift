@@ -72,6 +72,11 @@ public struct CursorMapper: Sendable {
         displayCache.withLock { $0.allowSecondaryDisplays = allowed }
     }
 
+    /// Call when displays are added, removed or rearranged.
+    public static func invalidateDisplayCache() {
+        displayCache.withLock { $0.fetchedAt = -1 }
+    }
+
     /// Bounds of all active displays, refreshed at most once a second (this runs per frame).
     public static func activeDisplayRects() -> [CGRect] {
         let now = ProcessInfo.processInfo.systemUptime
@@ -100,8 +105,15 @@ public struct CursorMapper: Sendable {
         guard rects.count > 1, rects.contains(where: { $0 == primary }) else { return clamp(point, to: primary) }
         if rects.contains(where: { $0.contains(point) }) { return point }
         // Off every screen: stay on the display the pointer was on (pushing against the Dock or menu
-        // bar near a seam must not hop sideways onto a taller neighbouring display).
+        // bar near a seam must not hop sideways onto a taller neighbouring display)...
         if let previous, let current = rects.first(where: { $0.contains(previous) }) {
+            // ...unless the move really crossed a side edge into a neighbour (e.g. sliding along the
+            // top edge with a little upward drift): then land on that neighbour.
+            // (A vertical overshoot that landed inside a neighbour was already accepted above.)
+            let crossedSideways = point.x < current.minX || point.x >= current.maxX
+            if crossedSideways, let neighbour = rects.first(where: { $0 != current && point.x >= $0.minX && point.x < $0.maxX }) {
+                return clamp(point, to: neighbour)
+            }
             return clamp(point, to: current)
         }
         var best = clamp(point, to: primary)

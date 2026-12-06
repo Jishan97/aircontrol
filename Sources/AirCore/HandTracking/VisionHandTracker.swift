@@ -103,7 +103,14 @@ public final class VisionHandTracker: @unchecked Sendable {
     static func stabilizedRegion(current: CGRect?, candidate: CGRect?, handBox: CGRect) -> CGRect? {
         guard let candidate else { return nil }
         guard let current else { return candidate }
-        let inner = current.insetBy(dx: current.width * 0.15, dy: current.height * 0.15)
+        // Inset only sides that aren't against the frame edge (a hand near the edge would otherwise
+        // never count as "inside" and the crop would jump every frame).
+        let mx = current.width * 0.15, my = current.height * 0.15
+        let minX = current.minX <= 0.0001 ? current.minX : current.minX + mx
+        let maxX = current.maxX >= 0.9999 ? current.maxX : current.maxX - mx
+        let minY = current.minY <= 0.0001 ? current.minY : current.minY + my
+        let maxY = current.maxY >= 0.9999 ? current.maxY : current.maxY - my
+        let inner = CGRect(x: minX, y: minY, width: max(maxX - minX, 0), height: max(maxY - minY, 0))
         let handStillInside = inner.contains(handBox)
         let grewTooMuch = candidate.width > current.width * 1.2
         let shrankALot = candidate.width < current.width * 0.6

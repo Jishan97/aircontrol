@@ -17,3 +17,9 @@ dist/
 
 # Private working notes (plans, QA, release steps)
 notes/
+*.p8
+*.pem
+*.csr
+*.mobileprovision
+*.provisionprofile
+.env.*

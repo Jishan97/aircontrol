@@ -8,7 +8,7 @@ if [[ "${1:-}" == "--release" ]]; then
 fi
 
 # Release metadata (override from the environment, e.g. AIRCONTROL_VERSION=1.0.0 AIRCONTROL_BUILD=3).
-BUNDLE_ID="${AIRCONTROL_BUNDLE_ID:-com.aircontrol.app}"
+BUNDLE_ID="${AIRCONTROL_BUNDLE_ID:-lol.tinychaos.aircontrol}"
 VERSION="${AIRCONTROL_VERSION:-0.1.0}"
 BUILD_NUMBER="${AIRCONTROL_BUILD:-1}"
 ENTITLEMENTS="$ROOT_DIR/Config/AirControl.entitlements"
@@ -46,12 +46,22 @@ fi
 
 SPARKLE_PLIST=""
 if [[ -n "$APPCAST_URL" && -n "$SPARKLE_PUBLIC_KEY" ]]; then
+  if [[ "$APPCAST_URL" != https://* ]]; then
+    echo "error: AIRCONTROL_APPCAST_URL must be https:// (got $APPCAST_URL)" >&2
+    exit 1
+  fi
+  if ! [[ "$SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+    echo "error: AIRCONTROL_SPARKLE_PUBLIC_KEY must be the base64 public key printed by generate_keys (44 characters)." >&2
+    exit 1
+  fi
+  # No SUEnableAutomaticChecks: Sparkle asks the user before it ever checks on its own.
+  # System profiling stays off (only the app version is sent with an update check).
   SPARKLE_PLIST="    <key>SUFeedURL</key>
     <string>${APPCAST_URL}</string>
     <key>SUPublicEDKey</key>
     <string>${SPARKLE_PUBLIC_KEY}</string>
-    <key>SUEnableAutomaticChecks</key>
-    <true/>"
+    <key>SUEnableSystemProfiling</key>
+    <false/>"
 fi
 
 ICON_SRC="$ROOT_DIR/assets/icon.png"
@@ -114,18 +124,28 @@ ${SPARKLE_PLIST}
 </plist>
 PLIST
 
+plutil -lint "$CONTENTS_DIR/Info.plist" >/dev/null
+
 SIGN_IDENTITY="${AIRCONTROL_SIGN_IDENTITY:-}"
 
 if [[ "$CONFIG" == "release" ]]; then
+  # Keep full debug symbols for reading crash reports, then strip the shipped binary
+  # (removes local paths and symbol tables) before signing.
+  rm -rf "$ROOT_DIR/build/AirControl.dSYM"
+  dsymutil "$MACOS_DIR/AirControl" -o "$ROOT_DIR/build/AirControl.dSYM"
+  strip -S -x "$MACOS_DIR/AirControl"
   # Public builds: Developer ID + Hardened Runtime + secure timestamp + camera entitlement
   # (all required for notarization). Never fall back to a development or ad-hoc identity.
   if [[ -z "$SIGN_IDENTITY" ]]; then
-    SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application/ {print $2; exit}' || true)"
+    # The certificate's SHA-1 (unambiguous even if a renewed certificate shares the same name).
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application/ {print $2; exit}' || true)"
   fi
   if [[ -z "$SIGN_IDENTITY" ]]; then
     echo "error: no 'Developer ID Application' signing identity found for a release build." >&2
     exit 1
   fi
+  # Finder info / resource forks make codesign fail ("detritus not allowed").
+  xattr -cr "$APP_DIR" 2>/dev/null || true
   # Sign inside-out (no --deep): Sparkle's helpers, then the framework, then the app.
   SPARKLE_B="$SPARKLE_FW/Versions/B"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$SPARKLE_B/XPCServices/Installer.xpc"

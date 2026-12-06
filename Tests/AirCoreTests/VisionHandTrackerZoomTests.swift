@@ -70,3 +70,14 @@ struct VisionHandTrackerPickHandTests {
         #expect(index == 1)
     }
 }
+
+
+@Suite("Zoom window at the frame edge")
+struct VisionHandTrackerEdgeTests {
+    @Test func handNearTheEdgeKeepsTheWindowStill() {
+        let current = CGRect(x: 0, y: 0.30, width: 0.30, height: 0.40) // flush with the left edge
+        let hand = CGRect(x: 0.01, y: 0.42, width: 0.06, height: 0.10)
+        let candidate = CGRect(x: 0, y: 0.31, width: 0.28, height: 0.38)
+        #expect(VisionHandTracker.stabilizedRegion(current: current, candidate: candidate, handBox: hand) == current)
+    }
+}

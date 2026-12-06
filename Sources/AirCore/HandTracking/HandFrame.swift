@@ -168,7 +168,9 @@ public struct HandFrame: Sendable, Codable, Equatable {
         let kx = littleMCP.x - indexMCP.x
         let ky = littleMCP.y - indexMCP.y
         let palmWidth = hypot(kx, ky)
-        guard palmWidth > 0.005 else { return nil }
+        // An edge-on hand has a tiny knuckle line: no trustworthy wrist estimate from it.
+        let fingerSegment = hypot(middlePIP.x - middleMCP.x, middlePIP.y - middleMCP.y)
+        guard palmWidth > 0.005, palmWidth >= fingerSegment * 0.5 else { return nil }
         // Perpendicular to the knuckle line, pointing away from the fingers.
         var nx = -ky / palmWidth
         var ny = kx / palmWidth
@@ -217,11 +219,25 @@ public struct HandFrame: Sendable, Codable, Equatable {
     public func palmWidthRatio(minConfidence: Float = 0.4) -> Double? {
         guard
             let indexMCP = joint(.indexMCP, minConfidence: minConfidence),
-            let littleMCP = joint(.littleMCP, minConfidence: minConfidence),
-            let scale = handScale(minConfidence: minConfidence)
+            let littleMCP = joint(.littleMCP, minConfidence: minConfidence)
         else {
             return nil
         }
-        return hypot(indexMCP.x - littleMCP.x, indexMCP.y - littleMCP.y) / scale
+        let palmWidth = hypot(indexMCP.x - littleMCP.x, indexMCP.y - littleMCP.y)
+        if joint(.wrist, minConfidence: minConfidence) != nil, let scale = handScale(minConfidence: minConfidence) {
+            return palmWidth / scale
+        }
+        // Wrist out of view: dividing by a wrist estimated from this same palm width would always
+        // give the same ratio. Compare against the middle finger's first segment instead
+        // (about 0.43 × hand length) so an edge-on hand still reads as narrow.
+        guard
+            let middleMCP = joint(.middleMCP, minConfidence: minConfidence),
+            let middlePIP = joint(.middlePIP, minConfidence: minConfidence)
+        else {
+            return nil
+        }
+        let segment = hypot(middlePIP.x - middleMCP.x, middlePIP.y - middleMCP.y)
+        guard segment > 0.003 else { return nil }
+        return palmWidth / (segment / 0.43)
     }
 }

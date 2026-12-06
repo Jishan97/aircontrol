@@ -211,10 +211,9 @@ public enum AccessibilityContextReader {
     }
 
     private static func bestLabel(of element: AXUIElement) -> String {
-        // Never read the contents of password fields.
-        let isSecure = stringAttribute("AXSubrole", of: element) == "AXSecureTextField"
-            || stringAttribute("AXRole", of: element) == "AXSecureTextField"
-        for attr in isSecure ? ["AXTitle", "AXLabel"] : ["AXTitle", "AXLabel", "AXValue"] {
+        // Labels only, never AXValue: for text fields, search boxes and custom PIN/OTP inputs the
+        // value is what the user typed (and "show password" fields aren't AXSecureTextField).
+        for attr in ["AXTitle", "AXLabel", "AXDescription"] {
             let text = stringAttribute(attr, of: element)
             if !text.isEmpty && text.count <= 80 {
                 return text

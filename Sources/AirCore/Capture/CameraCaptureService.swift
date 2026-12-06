@@ -130,17 +130,20 @@ public final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampl
                 $0.lightingHandler = onLightingChange
                 $0.interruptionHandler = onInterruption
             }
-            self.lastFrameTimestamp = nil
-            self.smoothedFPS = 0
             let tracker = self.tracker
+            // Frame-queue state is only ever touched on the frame queue (no data race with captureOutput).
             self.frameQueue.async { [weak self] in
                 tracker.resetTracking()
+                self?.lastFrameTimestamp = nil
+                self?.smoothedFPS = 0
+                self?.visionFrameCounter = 0
                 self?.frameCounter = 0
                 self?.smoothedLuma = -1
                 self?.isLowLight = false
             }
 
             guard Self.authorizationStatus() == .authorized else {
+                self.reportInterruption("Camera permission is off")
                 return
             }
 
@@ -150,7 +153,10 @@ public final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampl
             } else {
                 device = AVCaptureDevice.default(for: .video)
             }
-            guard let captureDevice = device else { return }
+            guard let captureDevice = device else {
+                self.reportInterruption("No camera found")
+                return
+            }
 
             let newSession = AVCaptureSession()
             newSession.beginConfiguration()
@@ -163,6 +169,7 @@ public final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampl
             guard let input = try? AVCaptureDeviceInput(device: captureDevice),
                   newSession.canAddInput(input) else {
                 newSession.commitConfiguration()
+                self.reportInterruption("Couldn't start the camera (is another app using it?)")
                 return
             }
             newSession.addInput(input)
@@ -176,26 +183,27 @@ public final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampl
 
             guard newSession.canAddOutput(output) else {
                 newSession.commitConfiguration()
+                self.reportInterruption("Couldn't start the camera")
                 return
             }
             newSession.addOutput(output)
             newSession.commitConfiguration()
 
-            // Request the fastest frame rate supported by the active format (up to 60 fps) for lower latency.
+            // Request the fastest frame rate the active format supports (up to 60 fps) for lower latency.
+            // Use the range's own exact duration: many USB / virtual cameras advertise 29.97 or 59.94 fps,
+            // and a rounded 1/30 s would fall outside the range, which AVFoundation answers with an
+            // uncatchable exception.
+            self.normalFrameDuration = captureDevice.activeVideoMaxFrameDuration
             if let bestRange = captureDevice.activeFormat.videoSupportedFrameRateRanges
-                .max(by: { $0.maxFrameRate < $1.maxFrameRate }) {
-                let targetFPS = min(bestRange.maxFrameRate, 60.0)
-                if targetFPS >= 29.0 {
-                    let duration = CMTime(value: 1, timescale: CMTimeScale(targetFPS.rounded()))
+                .max(by: { $0.maxFrameRate < $1.maxFrameRate }), bestRange.maxFrameRate >= 29.0 {
+                var duration = bestRange.maxFrameRate <= 60.0 ? bestRange.minFrameDuration : CMTime(value: 1, timescale: 60)
+                if CMTimeCompare(duration, bestRange.minFrameDuration) < 0 { duration = bestRange.minFrameDuration }
+                if CMTimeCompare(duration, bestRange.maxFrameDuration) > 0 { duration = bestRange.maxFrameDuration }
+                if (try? captureDevice.lockForConfiguration()) != nil {
+                    captureDevice.activeVideoMinFrameDuration = duration
+                    captureDevice.activeVideoMaxFrameDuration = duration
+                    captureDevice.unlockForConfiguration()
                     self.normalFrameDuration = duration
-                    do {
-                        try captureDevice.lockForConfiguration()
-                        captureDevice.activeVideoMinFrameDuration = duration
-                        captureDevice.activeVideoMaxFrameDuration = duration
-                        captureDevice.unlockForConfiguration()
-                    } catch {
-                        // Keep default device frame rate if locking is unsupported.
-                    }
                 }
             }
 
@@ -312,7 +320,7 @@ public final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampl
         let target = lowLight ? slowest : normalFrameDuration
         let supported = device.activeFormat.videoSupportedFrameRateRanges.contains {
             CMTimeCompare(target, $0.maxFrameDuration) <= 0 && CMTimeCompare(target, $0.minFrameDuration) >= 0
-        }
+        } && CMTimeCompare(target, device.activeVideoMinFrameDuration) >= 0
         guard supported, (try? device.lockForConfiguration()) != nil else { return }
         device.activeVideoMaxFrameDuration = target
         device.unlockForConfiguration()
