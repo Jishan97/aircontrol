@@ -100,7 +100,9 @@ if [[ -n "${AIRCONTROL_APPCAST_URL:-}" && -n "${AIRCONTROL_SPARKLE_PUBLIC_KEY:-}
   # Signs the .zip with the private key from your keychain and writes/updates dist/updates/appcast.xml.
   # Upload appcast.xml to AIRCONTROL_APPCAST_URL and the .zip to AIRCONTROL_DOWNLOAD_URL_PREFIX.
   # --maximum-deltas 0: only full .zip updates, so there are no extra delta files to upload.
+  # --account picks AirControl's key; the keychain can hold Sparkle keys for other apps too.
   "$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin/generate_appcast" --maximum-deltas 0 \
+    --account "${AIRCONTROL_SPARKLE_ACCOUNT:-ed25519}" \
     ${AIRCONTROL_DOWNLOAD_URL_PREFIX:+--download-url-prefix "$AIRCONTROL_DOWNLOAD_URL_PREFIX"} \
     "$UPDATES_DIR"
 else
