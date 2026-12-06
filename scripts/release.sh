@@ -68,7 +68,9 @@ swift test --package-path "$ROOT_DIR"
 echo "==> Release build (Developer ID, Hardened Runtime)"
 AIRCONTROL_VERSION="$VERSION" AIRCONTROL_BUILD="$BUILD_NUMBER" "$ROOT_DIR/scripts/build-app.sh" --release
 SIGN_IDENTITY="${AIRCONTROL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application/ {print $2; exit}')}"
-if ! codesign -dv "$APP_PATH" 2>&1 | grep -qx "TeamIdentifier=$TEAM_ID"; then
+# Capture first: with pipefail, `grep -q` closing the pipe early would fail the check.
+SIGNATURE_INFO="$(codesign -dv "$APP_PATH" 2>&1 || true)"
+if ! grep -qx "TeamIdentifier=$TEAM_ID" <<<"$SIGNATURE_INFO"; then
   echo "error: $APP_PATH is not signed by team $TEAM_ID." >&2
   exit 1
 fi

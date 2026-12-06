@@ -46,7 +46,8 @@ cp "$BIN_PATH" "$MACOS_DIR/AirControl"
 chmod +x "$MACOS_DIR/AirControl"
 # SwiftPM adds @loader_path (Contents/MacOS) as the first library search path; Sparkle lives in
 # Contents/Frameworks, so drop it and leave nothing else for dyld to search.
-if otool -l "$MACOS_DIR/AirControl" | grep -q "path @loader_path (offset"; then
+LOAD_COMMANDS="$(otool -l "$MACOS_DIR/AirControl")"
+if grep -q "path @loader_path (offset" <<<"$LOAD_COMMANDS"; then
   install_name_tool -delete_rpath @loader_path "$MACOS_DIR/AirControl"
 fi
 
