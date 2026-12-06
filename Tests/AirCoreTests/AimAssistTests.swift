@@ -78,7 +78,14 @@ struct AimAssistTests {
             enabled: true
         )
         #expect(approach.isLockedOn)
-        #expect(approach.snappedClickTarget == button.center)
+        // The click lands just inside the button, near the pointer, never at its far centre.
+        if let snapped = approach.snappedClickTarget {
+            #expect(button.frame.contains(snapped))
+            #expect(hypot(snapped.x - approach.cursorPosition.x, snapped.y - approach.cursorPosition.y)
+                    <= AimAssistStrength.strong.config.magnetRadiusPx + 6)
+        } else {
+            Issue.record("Expected a snapped click target")
+        }
         #expect(approach.cursorPosition.x > towardRaw.x)
 
         let awayRaw = CGPoint(x: 441, y: 298)
@@ -225,6 +232,18 @@ struct AimAssistTests {
 
         _ = engine.process(frame: makeOpenFrame(t: 0.066, x: 0.5008, indexRatio: 0.62), displayBounds: bounds, seedCursor: seed, timestamp: 0.066, targetHighlight: button)
         let release = engine.process(frame: makeOpenFrame(t: 0.140, x: 0.5008, indexRatio: 0.92), displayBounds: bounds, seedCursor: seed, timestamp: 0.140, targetHighlight: button)
-        #expect(release.events == [.leftClick(button.center)])
+        guard case .leftClick(let point)? = release.events.first, release.events.count == 1 else {
+            Issue.record("Expected one left click, got \(release.events)")
+            return
+        }
+        #expect(button.frame.contains(point))
+    }
+
+    @Test("Aim Assist never moves a click to the far side of a large button")
+    func clickDisplacementIsBounded() {
+        let wide = CGRect(x: 400, y: 280, width: 620, height: 140)
+        let point = AimAssistController.nearestPointInside(wide, to: CGPoint(x: 390, y: 300), inset: 4)
+        #expect(point == CGPoint(x: 404, y: 300))
+        #expect(hypot(point.x - 390, point.y - 300) < 20)
     }
 }

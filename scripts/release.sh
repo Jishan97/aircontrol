@@ -22,6 +22,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${AIRCONTROL_VERSION:?Set AIRCONTROL_VERSION, e.g. 1.0.0}"
 BUILD_NUMBER="${AIRCONTROL_BUILD:?Set AIRCONTROL_BUILD (an integer that increases every release)}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: AIRCONTROL_VERSION must look like 1.2.3" >&2; exit 1; }
+[[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || { echo "error: AIRCONTROL_BUILD must be a whole number" >&2; exit 1; }
+# install.md and existing installs trust only this team: refuse to sign with anything else.
+TEAM_ID="${AIRCONTROL_TEAM_ID:-SBF4BT9C6Z}"
 NOTARY_PROFILE="${AIRCONTROL_NOTARY_PROFILE:-AirControlNotary}"
 export AIRCONTROL_BUNDLE_ID="${AIRCONTROL_BUNDLE_ID:-lol.tinychaos.aircontrol}"
 export AIRCONTROL_APPCAST_URL="${AIRCONTROL_APPCAST_URL:-https://aircontrol.tinychaos.lol/appcast.xml}"
@@ -52,6 +56,10 @@ swift test --package-path "$ROOT_DIR"
 echo "==> Release build (Developer ID, Hardened Runtime)"
 AIRCONTROL_VERSION="$VERSION" AIRCONTROL_BUILD="$BUILD_NUMBER" "$ROOT_DIR/scripts/build-app.sh" --release
 SIGN_IDENTITY="${AIRCONTROL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application/ {print $2; exit}')}"
+if ! codesign -dv "$APP_PATH" 2>&1 | grep -qx "TeamIdentifier=$TEAM_ID"; then
+  echo "error: $APP_PATH is not signed by team $TEAM_ID." >&2
+  exit 1
+fi
 
 # notarytool exits 0 even when Apple rejects a submission: check the status and show the log.
 notarize() {
@@ -101,10 +109,17 @@ if [[ -n "${AIRCONTROL_APPCAST_URL:-}" && -n "${AIRCONTROL_SPARKLE_PUBLIC_KEY:-}
   # Upload appcast.xml to AIRCONTROL_APPCAST_URL and the .zip to AIRCONTROL_DOWNLOAD_URL_PREFIX.
   # --maximum-deltas 0: only full .zip updates, so there are no extra delta files to upload.
   # --account picks AirControl's key; the keychain can hold Sparkle keys for other apps too.
-  "$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin/generate_appcast" --maximum-deltas 0 \
-    --account "${AIRCONTROL_SPARKLE_ACCOUNT:-ed25519}" \
-    ${AIRCONTROL_DOWNLOAD_URL_PREFIX:+--download-url-prefix "$AIRCONTROL_DOWNLOAD_URL_PREFIX"} \
-    "$UPDATES_DIR"
+  SPARKLE_BIN="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin"
+  SPARKLE_ACCOUNT="${AIRCONTROL_SPARKLE_ACCOUNT:-ed25519}"
+  # The keychain key must be the one whose public half ships in the app, or updates won't verify.
+  KEYCHAIN_PUBLIC_KEY="$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>/dev/null || true)"
+  if [[ "$KEYCHAIN_PUBLIC_KEY" != "$AIRCONTROL_SPARKLE_PUBLIC_KEY" ]]; then
+    echo "error: the Sparkle key in the keychain (account $SPARKLE_ACCOUNT) doesn't match AIRCONTROL_SPARKLE_PUBLIC_KEY." >&2
+    exit 1
+  fi
+  # The app requires a signed feed (SURequireSignedFeed), so generate_appcast signs appcast.xml too.
+  APPCAST_ARGS=(--maximum-deltas 0 --account "$SPARKLE_ACCOUNT" --download-url-prefix "$AIRCONTROL_DOWNLOAD_URL_PREFIX")
+  "$SPARKLE_BIN/generate_appcast" "${APPCAST_ARGS[@]}" "$UPDATES_DIR"
 else
   echo "warning: AIRCONTROL_APPCAST_URL / AIRCONTROL_SPARKLE_PUBLIC_KEY not set: this build cannot auto-update." >&2
 fi
@@ -117,6 +132,6 @@ echo "==> Stable-name copy and checksums"
 STABLE_DMG="$DIST_DIR/AirControl.dmg"
 cp "$DMG_PATH" "$STABLE_DMG"
 (cd "$DIST_DIR" && shasum -a 256 "$(basename "$DMG_PATH")" "$(basename "$STABLE_DMG")" > SHA256SUMS.txt)
+(cd "$UPDATES_DIR" && shasum -a 256 "$(basename "$ZIP_PATH")" >> "$DIST_DIR/SHA256SUMS.txt")
 cat "$DIST_DIR/SHA256SUMS.txt"
-shasum -a 256 "$ZIP_PATH"
 echo "Done: $DMG_PATH (also $STABLE_DMG and $DIST_DIR/SHA256SUMS.txt)"

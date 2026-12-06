@@ -16,8 +16,21 @@ ENTITLEMENTS="$ROOT_DIR/Config/AirControl.entitlements"
 APPCAST_URL="${AIRCONTROL_APPCAST_URL:-}"
 SPARKLE_PUBLIC_KEY="${AIRCONTROL_SPARKLE_PUBLIC_KEY:-}"
 
+# These values go into Info.plist: allow only plain, expected characters.
+[[ "$BUNDLE_ID" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "error: invalid AIRCONTROL_BUNDLE_ID" >&2; exit 1; }
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: AIRCONTROL_VERSION must look like 1.2.3" >&2; exit 1; }
+[[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || { echo "error: AIRCONTROL_BUILD must be a whole number" >&2; exit 1; }
+if [[ -n "$APPCAST_URL" && ! "$APPCAST_URL" =~ ^https://[A-Za-z0-9./_-]+$ ]]; then
+  echo "error: invalid AIRCONTROL_APPCAST_URL" >&2; exit 1
+fi
+
 echo "Building AirControlApp ($CONFIG)..."
-swift build --package-path "$ROOT_DIR" -c "$CONFIG" --product AirControlApp
+if [[ "$CONFIG" == "release" ]]; then
+  # Releases build only the exact dependency versions pinned in Package.resolved.
+  swift build --package-path "$ROOT_DIR" -c "$CONFIG" --product AirControlApp --force-resolved-versions
+else
+  swift build --package-path "$ROOT_DIR" -c "$CONFIG" --product AirControlApp
+fi
 
 BIN_PATH="$ROOT_DIR/.build/$CONFIG/AirControlApp"
 APP_DIR="$ROOT_DIR/build/AirControl.app"
@@ -31,6 +44,11 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "$BIN_PATH" "$MACOS_DIR/AirControl"
 chmod +x "$MACOS_DIR/AirControl"
+# SwiftPM adds @loader_path (Contents/MacOS) as the first library search path; Sparkle lives in
+# Contents/Frameworks, so drop it and leave nothing else for dyld to search.
+if otool -l "$MACOS_DIR/AirControl" | grep -q "path @loader_path (offset"; then
+  install_name_tool -delete_rpath @loader_path "$MACOS_DIR/AirControl"
+fi
 
 # Embed Sparkle.framework (the binary looks for it via @executable_path/../Frameworks).
 FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
@@ -61,7 +79,11 @@ if [[ -n "$APPCAST_URL" && -n "$SPARKLE_PUBLIC_KEY" ]]; then
     <key>SUPublicEDKey</key>
     <string>${SPARKLE_PUBLIC_KEY}</string>
     <key>SUEnableSystemProfiling</key>
-    <false/>"
+    <false/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
+    <key>SURequireSignedFeed</key>
+    <true/>"
 fi
 
 ICON_SRC="$ROOT_DIR/assets/icon.png"

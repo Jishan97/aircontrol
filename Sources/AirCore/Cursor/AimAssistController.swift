@@ -289,13 +289,26 @@ public struct AimAssistController: Sendable {
                 lastTargetSeenTime = timestamp
             }
         }
-        let snapped = allowsCenterPull ? activeTarget.center : nil
+        // Click just inside the target's edge nearest the pointer, never its far-away centre:
+        // a click lands at most about one magnet radius from where the user pointed.
+        let snapped = allowsCenterPull
+            ? Self.nearestPointInside(activeTarget.frame, to: CGPoint(x: nextX, y: nextY), inset: 4)
+            : nil
 
         return AimAssistResult(
             cursorPosition: CGPoint(x: nextX, y: nextY),
             isLockedOn: locked,
             effectiveTarget: activeTarget,
             snappedClickTarget: snapped
+        )
+    }
+
+    /// The point of `frame` (shrunk by `inset` when it's big enough) closest to `point`.
+    public static func nearestPointInside(_ frame: CGRect, to point: CGPoint, inset: CGFloat) -> CGPoint {
+        let inner = (frame.width > inset * 2 && frame.height > inset * 2) ? frame.insetBy(dx: inset, dy: inset) : frame
+        return CGPoint(
+            x: min(max(point.x, inner.minX), inner.maxX),
+            y: min(max(point.y, inner.minY), inner.maxY)
         )
     }
 

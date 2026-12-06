@@ -726,10 +726,16 @@ final class SpikeRuntime: ObservableObject {
         // Locking the screen (⌃⌘Q, Apple menu) doesn't post a workspace notification; macOS
         // announces it on the distributed center. The camera stays off until unlocked.
         let distributed = DistributedNotificationCenter.default()
-        for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+        // Any local process can post these, so "unlocked" is only believed once the window
+        // server confirms it (see `resumeCaptureAfterSleep`). The screen saver counts too: with a
+        // password delay the screen isn't locked yet, but nobody is using the Mac.
+        for (name, reason, suspend) in [
+            ("com.apple.screenIsLocked", "locked", true), ("com.apple.screenIsUnlocked", "locked", false),
+            ("com.apple.screensaver.didstart", "screensaver", true), ("com.apple.screensaver.didstop", "screensaver", false),
+        ] {
             screenLockObservers.append(distributed.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    if locked { self?.suspendCaptureForSleep("locked") } else { self?.resumeCaptureAfterSleep("locked") }
+                    if suspend { self?.suspendCaptureForSleep(reason) } else { self?.resumeCaptureAfterSleep(reason) }
                 }
             })
         }
@@ -1142,6 +1148,13 @@ final class SpikeRuntime: ObservableObject {
 
     /// Screen asleep or session locked: nobody can be gesturing, so turn the camera (and its
     /// green light) off, and bring it back when the user returns.
+    /// The window server's own view of the session, which other apps can't fake.
+    nonisolated static func isSessionLockedOrInactive() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if let onConsole = session[kCGSessionOnConsoleKey as String] as? Bool, !onConsole { return true }
+        return (session["CGSSessionScreenIsLocked"] as? Bool) ?? false
+    }
+
     private func suspendCaptureForSleep(_ reason: String) {
         guard isTracking else { return }
         let alreadySuspended = captureSuspendedForSleep
@@ -1160,6 +1173,12 @@ final class SpikeRuntime: ObservableObject {
         guard captureSuspendedForSleep else { return }
         captureSuspensionReasons.remove(reason)
         guard !captureSuspendedForSleep, isTracking else { return }
+        // Never turn the camera back on while the window server says the screen is locked or
+        // this user isn't at the console, whatever notification claimed otherwise.
+        if Self.isSessionLockedOrInactive() {
+            captureSuspensionReasons.insert("locked")
+            return
+        }
         perfLog.resetTicks()
         seedCursorState()
         startCapture()
