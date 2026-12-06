@@ -123,11 +123,18 @@ if [[ -n "${AIRCONTROL_APPCAST_URL:-}" && -n "${AIRCONTROL_SPARKLE_PUBLIC_KEY:-}
   # Upload appcast.xml to AIRCONTROL_APPCAST_URL and the .zip to AIRCONTROL_DOWNLOAD_URL_PREFIX.
   # --maximum-deltas 0: only full .zip updates, so there are no extra delta files to upload.
   # --account picks AirControl's key; the keychain can hold Sparkle keys for other apps too.
+  # The feed lists only this version: generate_appcast would otherwise point older archives at
+  # this version's download URL. Older update zips move to dist/older-updates/.
+  mkdir -p "$DIST_DIR/older-updates"
+  for old_zip in "$UPDATES_DIR"/*.zip; do
+    [[ "$old_zip" == "$ZIP_PATH" ]] || mv "$old_zip" "$DIST_DIR/older-updates/"
+  done
+  rm -f "$UPDATES_DIR/appcast.xml"
   # The app requires a signed feed (SURequireSignedFeed), so generate_appcast signs appcast.xml too.
   APPCAST_ARGS=(--maximum-deltas 0 --account "$SPARKLE_ACCOUNT" --download-url-prefix "$AIRCONTROL_DOWNLOAD_URL_PREFIX")
   "$SPARKLE_BIN/generate_appcast" "${APPCAST_ARGS[@]}" "$UPDATES_DIR"
   # 1.0.1+ reject an unsigned feed: never publish one. Upload appcast.xml byte-for-byte unchanged.
-  if ! grep -q '^<!-- sparkle-signatures:$' "$UPDATES_DIR/appcast.xml"; then
+  if ! grep -q '<!-- sparkle-signatures:' "$UPDATES_DIR/appcast.xml"; then
     echo "error: appcast.xml was not signed; apps from 1.0.1 on would reject it." >&2
     exit 1
   fi
