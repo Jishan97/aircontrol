@@ -50,6 +50,18 @@ DSYM_PATH="$DIST_DIR/AirControl-$VERSION.dSYM"
 
 mkdir -p "$DIST_DIR" "$UPDATES_DIR"
 
+SPARKLE_BIN="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin"
+SPARKLE_ACCOUNT="${AIRCONTROL_SPARKLE_ACCOUNT:-ed25519}"
+if [[ -n "${AIRCONTROL_SPARKLE_PUBLIC_KEY:-}" ]]; then
+  # Fail fast, before notarizing: the keychain key must match the public key shipped in the app.
+  [[ -x "$SPARKLE_BIN/generate_keys" ]] || swift package --package-path "$ROOT_DIR" resolve
+  KEYCHAIN_PUBLIC_KEY="$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>/dev/null || true)"
+  if [[ "$KEYCHAIN_PUBLIC_KEY" != "$AIRCONTROL_SPARKLE_PUBLIC_KEY" ]]; then
+    echo "error: the Sparkle key in the keychain (account $SPARKLE_ACCOUNT) doesn't match AIRCONTROL_SPARKLE_PUBLIC_KEY." >&2
+    exit 1
+  fi
+fi
+
 echo "==> Tests"
 swift test --package-path "$ROOT_DIR"
 
@@ -109,17 +121,14 @@ if [[ -n "${AIRCONTROL_APPCAST_URL:-}" && -n "${AIRCONTROL_SPARKLE_PUBLIC_KEY:-}
   # Upload appcast.xml to AIRCONTROL_APPCAST_URL and the .zip to AIRCONTROL_DOWNLOAD_URL_PREFIX.
   # --maximum-deltas 0: only full .zip updates, so there are no extra delta files to upload.
   # --account picks AirControl's key; the keychain can hold Sparkle keys for other apps too.
-  SPARKLE_BIN="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin"
-  SPARKLE_ACCOUNT="${AIRCONTROL_SPARKLE_ACCOUNT:-ed25519}"
-  # The keychain key must be the one whose public half ships in the app, or updates won't verify.
-  KEYCHAIN_PUBLIC_KEY="$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>/dev/null || true)"
-  if [[ "$KEYCHAIN_PUBLIC_KEY" != "$AIRCONTROL_SPARKLE_PUBLIC_KEY" ]]; then
-    echo "error: the Sparkle key in the keychain (account $SPARKLE_ACCOUNT) doesn't match AIRCONTROL_SPARKLE_PUBLIC_KEY." >&2
-    exit 1
-  fi
   # The app requires a signed feed (SURequireSignedFeed), so generate_appcast signs appcast.xml too.
   APPCAST_ARGS=(--maximum-deltas 0 --account "$SPARKLE_ACCOUNT" --download-url-prefix "$AIRCONTROL_DOWNLOAD_URL_PREFIX")
   "$SPARKLE_BIN/generate_appcast" "${APPCAST_ARGS[@]}" "$UPDATES_DIR"
+  # 1.0.1+ reject an unsigned feed: never publish one. Upload appcast.xml byte-for-byte unchanged.
+  if ! grep -q '^<!-- sparkle-signatures:$' "$UPDATES_DIR/appcast.xml"; then
+    echo "error: appcast.xml was not signed; apps from 1.0.1 on would reject it." >&2
+    exit 1
+  fi
 else
   echo "warning: AIRCONTROL_APPCAST_URL / AIRCONTROL_SPARKLE_PUBLIC_KEY not set: this build cannot auto-update." >&2
 fi

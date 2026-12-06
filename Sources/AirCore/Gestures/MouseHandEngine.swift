@@ -188,7 +188,7 @@ public struct MouseHandEngine: Sendable {
             tracker.reachProfile = config.reachProfile
             aimAssist.config = config.aimAssistStrength.config
             if !config.aimAssistStrength.isEnabled {
-                aimAssist.reset()
+                resetAimAssist()
                 isAimLocked = false
             }
             if oldValue.controlStyle != config.controlStyle || oldValue.reachProfile != config.reachProfile {
@@ -311,6 +311,13 @@ public struct MouseHandEngine: Sendable {
     private var clickChainAnchor: (cursor: CGPoint, handAnchor: CGPoint, hardFreezeUntil: TimeInterval, until: TimeInterval)?
     private var lastFrameTimestamp: TimeInterval?
     private var lastSnappedClickTarget: CGPoint?
+
+    /// Forgets Aim Assist's lock and any remembered click target, so a later click can never
+    /// jump back to a button from before a drag, the wheel or a pause.
+    private mutating func resetAimAssist() {
+        aimAssist.reset()
+        lastSnappedClickTarget = nil
+    }
     private var lastObservedIndexRatio: Double?
     private var lastObservedPinchRatio: Double?
     private var smoothedHandScale: Double?
@@ -387,7 +394,7 @@ public struct MouseHandEngine: Sendable {
         }
         tracker.liftHand()
         filter.reset()
-        aimAssist.reset()
+        resetAimAssist()
         isAimLocked = false
         lockedHighlight = nil
         return events
@@ -398,7 +405,7 @@ public struct MouseHandEngine: Sendable {
         hasSeededCursor = true
         tracker.reset(cursorPosition: point)
         filter.reset()
-        aimAssist.reset()
+        resetAimAssist()
         isAimLocked = false
         lockedHighlight = nil
         aimHistory.removeAll(keepingCapacity: true)
@@ -435,7 +442,7 @@ public struct MouseHandEngine: Sendable {
         flashState = nil
         filter.reset()
         scrollFilter.reset()
-        aimAssist.reset()
+        resetAimAssist()
         scrollOrigin = nil
         targetScrollVelocity = .zero
         lastScrollTimestamp = nil
@@ -614,7 +621,7 @@ public struct MouseHandEngine: Sendable {
             tracker.liftHand()
             filter.reset()
             scrollFilter.reset()
-            aimAssist.reset()
+            resetAimAssist()
             scrollOrigin = nil
             targetScrollVelocity = .zero
             lastScrollTimestamp = nil
@@ -697,7 +704,7 @@ public struct MouseHandEngine: Sendable {
             requireOpenPinch = true
             tracker.liftHand()
             filter.reset()
-            aimAssist.reset()
+            resetAimAssist()
             aimHistory.removeAll(keepingCapacity: true)
             clickChainAnchor = nil
             lastSnappedClickTarget = nil
@@ -789,7 +796,7 @@ public struct MouseHandEngine: Sendable {
                     tracker.syncCursorPosition(center)
                     tracker.liftHand()
                     filter.reset()
-                    aimAssist.reset()
+                    resetAimAssist()
                     isAimLocked = false
                     lockedHighlight = nil
                     return GestureUpdate(
@@ -1065,7 +1072,7 @@ public struct MouseHandEngine: Sendable {
                 // Open hand (✋) or relaxed non-pointing pose in Index Finger mode pauses cursor like lifting off a trackpad!
                 tracker.liftHand()
                 filter.reset()
-                aimAssist.reset()
+                resetAimAssist()
                 isAimLocked = false
                 lockedHighlight = nil
                 visualState = .clutched
@@ -1193,7 +1200,7 @@ public struct MouseHandEngine: Sendable {
                     seedCursor: lockedCursor,
                     handScale: smoothedHandScale
                 )
-                aimAssist.reset()
+                resetAimAssist()
                 isAimLocked = false
                 lockedHighlight = nil
                 clickChainAnchor = nil
@@ -1316,7 +1323,7 @@ public struct MouseHandEngine: Sendable {
                         seedCursor: lockedCursor,
                         handScale: smoothedHandScale
                     )
-                    aimAssist.reset()
+                    resetAimAssist()
                     isAimLocked = false
                     lockedHighlight = nil
                     rightState = .radialOpen(center: lockedCursor)
@@ -1517,7 +1524,7 @@ public struct MouseHandEngine: Sendable {
         lastAnchorTag = nil
         fistHoldStart = nil
         fistHandledLatch = false
-        aimAssist.reset()
+        resetAimAssist()
         isAimLocked = false
         lockedHighlight = nil
         lastMetrics = MouseHandMetrics(

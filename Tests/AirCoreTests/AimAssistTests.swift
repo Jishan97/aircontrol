@@ -239,6 +239,41 @@ struct AimAssistTests {
         #expect(button.frame.contains(point))
     }
 
+    @Test("On a large button the pointer never drifts far from where the hand points")
+    func largeTargetDriftIsBounded() {
+        let wide = TargetElementHighlight(frame: CGRect(x: 400, y: 280, width: 620, height: 140), role: "AXButton", label: "Big")
+        let radius = AimAssistStrength.strong.config.magnetRadiusPx
+
+        // Hovering still just inside the left edge for one second.
+        var assist = AimAssistController(config: AimAssistStrength.strong.config)
+        let hand = CGPoint(x: 410, y: 300)
+        var pointer = hand
+        var t = 1.0
+        for _ in 0..<30 {
+            pointer = assist.apply(rawTarget: hand, previousPoint: pointer, dt: 1.0 / 30.0, target: wide,
+                                   timestamp: t, isDragging: false, enabled: true).cursorPosition
+            t += 1.0 / 30.0
+        }
+        #expect(hypot(pointer.x - hand.x, pointer.y - hand.y) < 12)
+
+        // Resting just outside the left edge: pulled at most to the edge, and the click lands there.
+        assist = AimAssistController(config: AimAssistStrength.strong.config)
+        let outside = CGPoint(x: 392, y: 300)
+        pointer = outside
+        var lastSnap: CGPoint?
+        for _ in 0..<30 {
+            let result = assist.apply(rawTarget: outside, previousPoint: pointer, dt: 1.0 / 30.0, target: wide,
+                                      timestamp: t, isDragging: false, enabled: true)
+            pointer = result.cursorPosition
+            lastSnap = result.snappedClickTarget ?? lastSnap
+            t += 1.0 / 30.0
+        }
+        #expect(hypot(pointer.x - outside.x, pointer.y - outside.y) <= radius + 6)
+        if let snap = lastSnap {
+            #expect(hypot(snap.x - outside.x, snap.y - outside.y) <= radius + 6)
+        }
+    }
+
     @Test("Aim Assist never moves a click to the far side of a large button")
     func clickDisplacementIsBounded() {
         let wide = CGRect(x: 400, y: 280, width: 620, height: 140)

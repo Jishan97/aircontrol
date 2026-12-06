@@ -1089,6 +1089,8 @@ final class SpikeRuntime: ObservableObject {
                 startedTrackingForCalibration = false
             }
             captureSuspensionReasons.removeAll()
+            unlockRecheckTask?.cancel()
+            unlockRecheckTask = nil
             isTracking = false
             driveCursor = false
             syncShortcutOverlayVisibility()
@@ -1148,15 +1150,40 @@ final class SpikeRuntime: ObservableObject {
 
     /// Screen asleep or session locked: nobody can be gesturing, so turn the camera (and its
     /// green light) off, and bring it back when the user returns.
-    /// The window server's own view of the session, which other apps can't fake.
-    nonisolated static func isSessionLockedOrInactive() -> Bool {
-        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    /// Whether nobody is using this Mac: screen locked, another user at the console, or the
+    /// screen saver running. Asks the window server and the process list, which other apps
+    /// can't fake. If macOS can't say, assume away (the camera stays off).
+    static func isUserAway() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
         if let onConsole = session[kCGSessionOnConsoleKey as String] as? Bool, !onConsole { return true }
-        return (session["CGSSessionScreenIsLocked"] as? Bool) ?? false
+        if (session["CGSSessionScreenIsLocked"] as? Bool) ?? false { return true }
+        return NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == "com.apple.ScreenSaver.Engine" }
+    }
+
+    private var unlockRecheckTask: Task<Void, Never>?
+
+    /// After an unlock or screen-saver end that macOS hasn't confirmed yet, check again a few
+    /// times over about 4 seconds. Each check still requires macOS to confirm, so fake signals
+    /// while locked can never turn the camera on.
+    private func scheduleUnlockRecheck() {
+        unlockRecheckTask?.cancel()
+        unlockRecheckTask = Task { @MainActor [weak self] in
+            for delay in [0.15, 0.4, 1.0, 2.5] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, !Task.isCancelled else { return }
+                guard self.captureSuspensionReasons == ["locked"], self.isTracking else { return }
+                if !Self.isUserAway() {
+                    self.resumeCaptureAfterSleep("locked")
+                    return
+                }
+            }
+        }
     }
 
     private func suspendCaptureForSleep(_ reason: String) {
         guard isTracking else { return }
+        unlockRecheckTask?.cancel()
+        unlockRecheckTask = nil
         let alreadySuspended = captureSuspendedForSleep
         captureSuspensionReasons.insert(reason)
         guard !alreadySuspended else { return }
@@ -1172,13 +1199,21 @@ final class SpikeRuntime: ObservableObject {
     private func resumeCaptureAfterSleep(_ reason: String) {
         guard captureSuspendedForSleep else { return }
         captureSuspensionReasons.remove(reason)
+        // A confirmed unlock also ends any screen-saver pause whose "stopped" signal never came.
+        if reason == "locked" && !Self.isUserAway() {
+            captureSuspensionReasons.remove("screensaver")
+        }
         guard !captureSuspendedForSleep, isTracking else { return }
-        // Never turn the camera back on while the window server says the screen is locked or
-        // this user isn't at the console, whatever notification claimed otherwise.
-        if Self.isSessionLockedOrInactive() {
+        // Never turn the camera back on while macOS itself says nobody is at this Mac,
+        // whatever notification claimed otherwise. A real unlock can be reported a moment
+        // before the window server catches up, so check again shortly before giving up.
+        if Self.isUserAway() {
             captureSuspensionReasons.insert("locked")
+            scheduleUnlockRecheck()
             return
         }
+        unlockRecheckTask?.cancel()
+        unlockRecheckTask = nil
         perfLog.resetTicks()
         seedCursorState()
         startCapture()

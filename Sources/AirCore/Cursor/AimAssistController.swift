@@ -188,6 +188,10 @@ public struct AimAssistController: Sendable {
         let allowsCenterPull = !Self.freePlacementRoles.contains(activeTarget.role)
         let isInside = activeTarget.frame.contains(previousPoint) || activeTarget.frame.contains(rawTarget)
         let isCompactControl = allowsCenterPull && activeTarget.frame.width <= 180 && activeTarget.frame.height <= 80
+        // Only small icons get pulled to their centre; on anything bigger the pointer would drift
+        // far from where the user is pointing.
+        let isSmallIcon = allowsCenterPull && activeTarget.frame.width <= Self.smallIconSize.width
+            && activeTarget.frame.height <= Self.smallIconSize.height
 
         if isInside {
             let toCenterX = Double(activeTarget.center.x - previousPoint.x)
@@ -225,7 +229,7 @@ public struct AimAssistController: Sendable {
             var nextY = Double(previousPoint.y) + rawDY * gain
 
             // Subtle centering nudge only when hovering nearly still or moving inward (never resists breakout).
-            if allowsCenterPull && rawSpeed < 95.0 && breakoutRatio < 0.35 && distToCenter > 1.0 && (rawDist < 1.5 || dotTowardCenter >= 0.0) {
+            if isSmallIcon && rawSpeed < 95.0 && breakoutRatio < 0.35 && distToCenter > 1.0 && (rawDist < 1.5 || dotTowardCenter >= 0.0) {
                 let pull = config.maxInTargetCenterPull * slowFactor
                 nextX += (Double(activeTarget.center.x) - nextX) * pull
                 nextY += (Double(activeTarget.center.y) - nextY) * pull
@@ -276,10 +280,12 @@ public struct AimAssistController: Sendable {
         var nextY = Double(previousPoint.y) + rawDY * frictionGain
 
         if allowsCenterPull && distToCenter > 1.0 {
+            // Pull toward the nearest point just inside the target, not its centre.
+            let pullPoint = Self.nearestPointInside(activeTarget.frame, to: previousPoint, inset: 4)
             let alignFactor = rawDist > 1.2 ? max(dot, 0.0) : 0.45
             let pullFraction = config.maxApproachPull * alignFactor * slowFactor * (0.35 + 0.65 * proximity)
-            nextX += (Double(activeTarget.center.x) - nextX) * pullFraction
-            nextY += (Double(activeTarget.center.y) - nextY) * pullFraction
+            nextX += (Double(pullPoint.x) - nextX) * pullFraction
+            nextY += (Double(pullPoint.y) - nextY) * pullFraction
         }
 
         let locked = allowsCenterPull && edgeDist <= activeRadius * 0.92 && slowFactor > 0.25
@@ -303,9 +309,15 @@ public struct AimAssistController: Sendable {
         )
     }
 
+    /// Targets up to this size are small icons that the pointer may settle to the centre of.
+    public static let smallIconSize = CGSize(width: 64, height: 44)
+
     /// The point of `frame` (shrunk by `inset` when it's big enough) closest to `point`.
     public static func nearestPointInside(_ frame: CGRect, to point: CGPoint, inset: CGFloat) -> CGPoint {
-        let inner = (frame.width > inset * 2 && frame.height > inset * 2) ? frame.insetBy(dx: inset, dy: inset) : frame
+        guard frame.width > inset * 2, frame.height > inset * 2 else {
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        let inner = frame.insetBy(dx: inset, dy: inset)
         return CGPoint(
             x: min(max(point.x, inner.minX), inner.maxX),
             y: min(max(point.y, inner.minY), inner.maxY)

@@ -13,6 +13,6 @@ Please don't open a public issue for security problems. You'll get a reply as so
 ## How releases are protected
 
 - Releases are signed with a Developer ID (team `SBF4BT9C6Z`) and notarized by Apple.
-- Updates are delivered with Sparkle and must carry a valid EdDSA signature; the update feed is
-  signed too.
+- Updates are delivered with Sparkle and must carry a valid EdDSA signature. From version 1.0.1
+  the update feed itself is signed too, and updates are verified before they're unpacked.
 - Hand tracking runs on the Mac. Camera frames are never saved or uploaded.

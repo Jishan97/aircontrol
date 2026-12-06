@@ -63,6 +63,13 @@ else
 fi
 
 SPARKLE_PLIST=""
+if [[ -z "$APPCAST_URL" && -n "$SPARKLE_PUBLIC_KEY" ]]; then
+  echo "error: AIRCONTROL_SPARKLE_PUBLIC_KEY is set but AIRCONTROL_APPCAST_URL isn't." >&2
+  exit 1
+fi
+if [[ -n "$APPCAST_URL" && -z "$SPARKLE_PUBLIC_KEY" ]]; then
+  echo "warning: no AIRCONTROL_SPARKLE_PUBLIC_KEY: this build has no auto-updates." >&2
+fi
 if [[ -n "$APPCAST_URL" && -n "$SPARKLE_PUBLIC_KEY" ]]; then
   if [[ "$APPCAST_URL" != https://* ]]; then
     echo "error: AIRCONTROL_APPCAST_URL must be https:// (got $APPCAST_URL)" >&2
