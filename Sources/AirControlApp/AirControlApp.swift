@@ -976,8 +976,8 @@ final class SpikeRuntime: ObservableObject {
 
     static let defaultIndexDip = 0.72
     static let defaultPinchClose = 0.23
-    static let defaultRadialPinchClose = 0.24
-    static let defaultRadialPinchOpen = 0.36
+    static let defaultRadialPinchClose = CalibrationProfile.defaultPinchClose
+    static let defaultRadialPinchOpen = CalibrationProfile.defaultPinchOpen
     static let defaultPointerSpeed = 2.45
 
     /// Applies a calibration: the click dip (from the user's own dips) and the pinch (shortcut

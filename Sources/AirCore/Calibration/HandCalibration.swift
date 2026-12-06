@@ -56,6 +56,36 @@ public struct CalibrationProfile: Sendable, Codable, Equatable {
         return min(max(0.90 - drop, dipThresholdRange.lowerBound), dipThresholdRange.upperBound)
     }
 
+    /// Default pinch start / end ratios (shortcut wheel).
+    public static let defaultPinchClose = 0.24
+    public static let defaultPinchOpen = 0.36
+
+    /// Pinch thresholds for a user whose firmest pinch reads `closed` and relaxed hand `relaxed`.
+    /// Never looser than the defaults: a loose pinch opens the shortcut wheel by accident and
+    /// blocks index-dip clicks whenever the thumb drifts near the index. It only loosens, up to
+    /// 0.30, when the user's firmest pinch can't reach the default, and always stays clear of
+    /// the relaxed hand.
+    public static func pinchThresholds(closed: Double, relaxed: Double) -> (close: Double, open: Double) {
+        let close = max(min(max(defaultPinchClose, closed + 0.05), 0.30, relaxed * 0.6), 0.12)
+        let open = max(min(max(close + 0.12, defaultPinchOpen), relaxed - 0.04), close + 0.05)
+        return (close, open)
+    }
+
+    /// The same profile with pinch thresholds re-derived by the current rules.
+    public func withCurrentPinchRules() -> CalibrationProfile {
+        let pinch = Self.pinchThresholds(closed: closedPinchRatio, relaxed: openPinchRatio)
+        return CalibrationProfile(
+            restingIndexRatio: restingIndexRatio,
+            dippedIndexRatio: dippedIndexRatio,
+            indexDipThreshold: indexDipThreshold,
+            openPinchRatio: openPinchRatio,
+            closedPinchRatio: closedPinchRatio,
+            pinchCloseThreshold: pinch.close,
+            pinchOpenThreshold: pinch.open,
+            calibratedAt: calibratedAt
+        )
+    }
+
     /// Useful `indexDipThreshold` values: above 0.79 the engine's minimum dip takes over anyway.
     public static let dipThresholdRange: ClosedRange<Double> = 0.55...0.79
 }
@@ -323,19 +353,15 @@ public struct CalibrationSession: Sendable {
         let clickAt = dipped + (restingIndexRatio - dipped) * 0.5
         let dipThreshold = CalibrationProfile.dipThreshold(resting: restingIndexRatio, clickAt: clickAt)
 
-        let gap = max(openPinchRatio - closedPinch, 0.10)
-        let close = min(max(closedPinch + gap * 0.36, 0.14), 0.32)
-        // The pinch must end before the fingers are back at their relaxed spread.
-        let open = min(max(closedPinch + gap * 0.64, close + 0.08), 0.50, max(openPinchRatio - 0.04, close + 0.05))
-
+        let pinch = CalibrationProfile.pinchThresholds(closed: closedPinch, relaxed: openPinchRatio)
         return CalibrationProfile(
             restingIndexRatio: restingIndexRatio,
             dippedIndexRatio: dipped,
             indexDipThreshold: dipThreshold,
             openPinchRatio: openPinchRatio,
             closedPinchRatio: closedPinch,
-            pinchCloseThreshold: close,
-            pinchOpenThreshold: open
+            pinchCloseThreshold: pinch.close,
+            pinchOpenThreshold: pinch.open
         )
     }
 
@@ -361,7 +387,8 @@ public enum CalibrationStore {
         guard let data = UserDefaults.standard.data(forKey: storageKey) else {
             return nil
         }
-        return try? JSONDecoder().decode(CalibrationProfile.self, from: data)
+        // Profiles saved by earlier builds may carry a pinch that is too loose.
+        return (try? JSONDecoder().decode(CalibrationProfile.self, from: data))?.withCurrentPinchRules()
     }
 
     public static func save(_ profile: CalibrationProfile) {

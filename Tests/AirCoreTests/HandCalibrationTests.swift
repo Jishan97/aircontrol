@@ -226,6 +226,22 @@ struct HandCalibrationTests {
         #expect(engine.effectiveIndexDipThreshold > 0.82)
     }
 
+    @Test("Tuning never makes the pinch looser than the default unless the user's pinch needs it")
+    func pinchNeverLooserThanNeeded() {
+        // Very tight pinch and a wide relaxed hand (a real hand that produced 0.32 before).
+        let tight = CalibrationProfile.pinchThresholds(closed: 0.055, relaxed: 1.27)
+        #expect(tight.close == CalibrationProfile.defaultPinchClose)
+        #expect(tight.open == CalibrationProfile.defaultPinchOpen)
+        // A pinch that can't get below 0.27: loosen just enough to reach it, capped at 0.30.
+        let weak = CalibrationProfile.pinchThresholds(closed: 0.27, relaxed: 0.80)
+        #expect(weak.close > 0.27 && weak.close <= 0.30)
+        #expect(weak.open > weak.close)
+        // Thumb resting near the index: stay clear of the relaxed hand.
+        let near = CalibrationProfile.pinchThresholds(closed: 0.15, relaxed: 0.36)
+        #expect(near.close < 0.36 * 0.65)
+        #expect(near.open < 0.36 && near.open > near.close)
+    }
+
     @Test("Gives a helpful failure when no dips arrive in time")
     func timesOutWithoutDips() {
         var session = CalibrationSession()
