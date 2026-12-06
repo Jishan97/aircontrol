@@ -9,13 +9,15 @@
 
 Control your Mac's cursor with hand gestures through the built-in webcam. No extra hardware.
 
+> **AirControl is in beta.** Expect a few bugs. Found one? [Open an issue](https://github.com/Jishan97/aircontrol/issues) or send a pull request.
+
 Hand tracking runs entirely on your Mac. Camera frames are processed by Apple Vision in memory and are
 never saved or uploaded. There are no accounts and no analytics. The only network request is an update
-check, which asks your permission first and can be turned off from the menu bar.
+check, which asks your permission first and can be turned off in Settings.
 
 ## Gestures
 
-- **Move** your hand (or just your index finger) to steer the pointer.
+- **Move** your open hand to steer the pointer.
 - **Dip your index finger** to click. Dip twice for a double-click.
 - **Pinch thumb and index and hold** to open the shortcut wheel (Mission Control, Dictate, Spaces, switch app, show desktop, back, app windows).
 - **Two fingers up** to scroll.
@@ -42,6 +44,10 @@ open build/AirControl.app
 ```
 
 `./scripts/release.sh` builds a signed, notarized release; see the comments at the top of the script.
+
+## Contributing
+
+Issues and pull requests are welcome. If you find a bug, [open an issue](https://github.com/Jishan97/aircontrol/issues) and say which Mac and macOS version you have. Please report security problems privately through [GitHub's private vulnerability reporting](https://github.com/Jishan97/aircontrol/security/advisories/new), not in a public issue.
 
 ## License
 
