@@ -322,6 +322,7 @@ final class SpikeRuntime: ObservableObject {
     @Published var showShortcutOverlay = true {
         didSet {
             syncShortcutOverlayVisibility()
+            UserDefaults.standard.set(showShortcutOverlay, forKey: "AirControl.showAnchorOrb")
         }
     }
 
@@ -337,7 +338,9 @@ final class SpikeRuntime: ObservableObject {
             releaseActiveGestures()
         }
     }
-    @Published var showCursorRing = true
+    @Published var showCursorRing = true {
+        didSet { UserDefaults.standard.set(showCursorRing, forKey: "AirControl.showHandCursor") }
+    }
     @Published var cursorStyle: CursorStyle = .halo {
         didSet {
             cursorOverlay.style = cursorStyle
@@ -425,6 +428,7 @@ final class SpikeRuntime: ObservableObject {
     @Published var enableTripleDipDictation = true {
         didSet {
             mouseHandEngine.config.enableTripleDipDictation = enableTripleDipDictation
+            UserDefaults.standard.set(enableTripleDipDictation, forKey: "AirControl.tripleDipDictation")
         }
     }
     @Published var enableRadialPinch = true {
@@ -433,7 +437,9 @@ final class SpikeRuntime: ObservableObject {
             UserDefaults.standard.set(enableRadialPinch, forKey: "AirControl.enableRadialPinch")
         }
     }
-    @Published var enableClickSound = true
+    @Published var enableClickSound = true {
+        didSet { UserDefaults.standard.set(enableClickSound, forKey: "AirControl.clickSound") }
+    }
     @Published var enableDoubleClick = false {
         didSet {
             gestureEngine.config.enableDoubleClick = enableDoubleClick
@@ -450,12 +456,14 @@ final class SpikeRuntime: ObservableObject {
             penPinchEngine.config.sensitivity = trackpadSensitivity
             indexPointEngine.config.sensitivity = trackpadSensitivity
             mouseHandEngine.config.sensitivity = trackpadSensitivity
+            UserDefaults.standard.set(trackpadSensitivity, forKey: "AirControl.pointerSpeed")
         }
     }
     @Published var indexDipThreshold: Double = 0.72 {
         didSet {
             mouseHandEngine.config.indexDipThreshold = indexDipThreshold
             mouseHandEngine.config.indexReleaseThreshold = min(indexDipThreshold + 0.08, 0.88)
+            UserDefaults.standard.set(indexDipThreshold, forKey: "AirControl.indexDip")
         }
     }
     @Published var pinchCloseThreshold: Double = 0.23 {
@@ -479,6 +487,8 @@ final class SpikeRuntime: ObservableObject {
     }
 
     @Published var calibrationPhase: CalibrationPhase = .idle
+    /// Selected main-window tab (the menu bar can jump straight to the Guide).
+    @Published var studioTab: StudioTab = .home
     @Published var savedCalibration: CalibrationProfile?
     @Published var comfortPadBounds: ActiveZone = ActiveZone(minX: 0.30, maxX: 0.70, minY: 0.30, maxY: 0.70)
 
@@ -783,6 +793,31 @@ final class SpikeRuntime: ObservableObject {
         if UserDefaults.standard.object(forKey: "AirControl.pauseWhileTyping") != nil {
             pauseGesturesWhileTyping = UserDefaults.standard.bool(forKey: "AirControl.pauseWhileTyping")
         }
+        let defaults = UserDefaults.standard
+        // `open AirControl.app --args -AirControl.openTab guide` opens on a given tab.
+        if let raw = defaults.string(forKey: "AirControl.openTab"),
+           let tab = StudioTab.visibleTabs.first(where: { $0.rawValue.lowercased() == raw.lowercased() }) {
+            studioTab = tab
+        }
+        if defaults.object(forKey: "AirControl.pointerSpeed") != nil {
+            trackpadSensitivity = min(max(defaults.double(forKey: "AirControl.pointerSpeed"), 0.8), 5.0)
+        }
+        if defaults.object(forKey: "AirControl.indexDip") != nil {
+            let range = CalibrationProfile.dipThresholdRange
+            indexDipThreshold = min(max(defaults.double(forKey: "AirControl.indexDip"), range.lowerBound), range.upperBound)
+        }
+        if defaults.object(forKey: "AirControl.tripleDipDictation") != nil {
+            enableTripleDipDictation = defaults.bool(forKey: "AirControl.tripleDipDictation")
+        }
+        if defaults.object(forKey: "AirControl.clickSound") != nil {
+            enableClickSound = defaults.bool(forKey: "AirControl.clickSound")
+        }
+        if defaults.object(forKey: "AirControl.showHandCursor") != nil {
+            showCursorRing = defaults.bool(forKey: "AirControl.showHandCursor")
+        }
+        if defaults.object(forKey: "AirControl.showAnchorOrb") != nil {
+            showShortcutOverlay = defaults.bool(forKey: "AirControl.showAnchorOrb")
+        }
         cursorOverlay.style = cursorStyle
         cursorOverlay.accent = cursorAccent
         cursorOverlay.trail = cursorTrail
@@ -834,10 +869,19 @@ final class SpikeRuntime: ObservableObject {
         radialWheel.setOrbVisible(showShortcutOverlay && (isTracking || driveCursor))
     }
 
+    /// Set when Start asks for camera access, so hand control starts once it's granted.
+    private var driveAfterCameraGrant = false
+
     func togglePower() {
+        // Start/Stop during tuning just ends the tuning.
+        if calibrationPhase.isActive {
+            cancelCalibration()
+            return
+        }
         if isTracking && driveCursor {
             setTracking(false)
         } else if !isTracking {
+            driveAfterCameraGrant = cameraStatus != .authorized
             setTracking(true)
             if isTracking && accessibilityTrusted {
                 driveCursor = true
@@ -859,12 +903,19 @@ final class SpikeRuntime: ObservableObject {
     }
 
     func startCalibration() {
-        resumeDriveAfterCalibration = driveCursor
+        // Keep the earlier choice across "Try Again" after a failed attempt.
+        resumeDriveAfterCalibration = resumeDriveAfterCalibration || driveCursor
         if driveCursor {
             driveCursor = false
         }
         if !isTracking {
             setTracking(true)
+            guard isTracking else {
+                // Waiting for camera permission: tune once it's granted, not before.
+                calibrateAfterCameraGrant = true
+                return
+            }
+            startedTrackingForCalibration = true
         }
         // Calibration needs every frame: leave battery-saver mode.
         isIdleSaving = false
@@ -874,38 +925,75 @@ final class SpikeRuntime: ObservableObject {
         calibrationPhase = calibrationSession.phase
     }
 
+    /// Stops tuning (Cancel, or dismissing a failure) and returns to how things were before.
     func cancelCalibration() {
+        let wasActiveOrFailed: Bool = {
+            if calibrationPhase.isActive { return true }
+            if case .failed = calibrationPhase { return true }
+            return false
+        }()
         calibrationSession.cancel()
         calibrationPhase = .idle
-        if resumeDriveAfterCalibration && accessibilityTrusted && isTracking {
+        calibrateAfterCameraGrant = false
+        guard wasActiveOrFailed else { return }
+        if startedTrackingForCalibration && !resumeDriveAfterCalibration && isTracking {
+            // Tuning turned the camera on: turn it back off.
+            startedTrackingForCalibration = false
+            setTracking(false)
+        } else if resumeDriveAfterCalibration && accessibilityTrusted && isTracking {
             driveCursor = true
         }
         resumeDriveAfterCalibration = false
+        startedTrackingForCalibration = false
     }
 
+    /// Hides the result card: "Tuned to your hand", or a failure the user doesn't want to retry.
+    func dismissCalibrationResult() {
+        switch calibrationPhase {
+        case .completed: calibrationPhase = .idle
+        case .failed: cancelCalibration()
+        default: break
+        }
+    }
+
+    /// Tuning was requested before the camera was allowed.
+    private var calibrateAfterCameraGrant = false
+    /// Tuning started the camera itself (from Off), so cancelling turns it off again.
+    private var startedTrackingForCalibration = false
+
     func resetCalibration() {
+        if calibrationPhase.isActive { cancelCalibration() }
         CalibrationStore.clear()
         savedCalibration = nil
         calibrationSession.cancel()
         calibrationPhase = .idle
-        pinchCloseThreshold = 0.25
-        indexDipThreshold = 0.72
-        trackpadSensitivity = 2.45
-        comfortPadBounds = ActiveZone(minX: 0.30, maxX: 0.70, minY: 0.30, maxY: 0.70)
-        absoluteMapper.activeZone = .default
+        // Back to the defaults. Pointer speed is the user's own setting and stays as it is.
+        pinchCloseThreshold = Self.defaultPinchClose
+        indexDipThreshold = Self.defaultIndexDip
+        mouseHandEngine.config.radialPinchCloseThreshold = Self.defaultRadialPinchClose
+        mouseHandEngine.config.radialPinchOpenThreshold = Self.defaultRadialPinchOpen
     }
 
+    static let defaultIndexDip = 0.72
+    static let defaultPinchClose = 0.23
+    static let defaultRadialPinchClose = 0.24
+    static let defaultRadialPinchOpen = 0.36
+    static let defaultPointerSpeed = 2.45
+
+    /// Applies a calibration: the click dip (from the user's own dips) and the pinch (shortcut
+    /// wheel and pinch clicks). Pointer speed is never touched.
     private func applyCalibration(_ profile: CalibrationProfile, persist: Bool) {
         savedCalibration = profile
-        comfortPadBounds = profile.comfortPadBounds
-        absoluteMapper.activeZone = profile.comfortPadBounds
-        pinchCloseThreshold = profile.closeThreshold
-        indexPointEngine.config.openThreshold = profile.openThreshold
-        penPinchEngine.config.openThreshold = profile.openThreshold
-        gestureEngine.config.leftOpenThreshold = profile.openThreshold
-        mouseHandEngine.config.indexPinchOpenThreshold = max(profile.openThreshold, pinchCloseThreshold + 0.02)
-        trackpadSensitivity = profile.recommendedSensitivity
+        // The pinch first: its didSet resets the pinch-click thresholds of every engine.
+        pinchCloseThreshold = profile.pinchCloseThreshold
+        mouseHandEngine.config.indexPinchOpenThreshold = profile.pinchOpenThreshold
+        mouseHandEngine.config.radialPinchCloseThreshold = profile.pinchCloseThreshold
+        mouseHandEngine.config.radialPinchOpenThreshold = profile.pinchOpenThreshold
+        mouseHandEngine.seedIndexBaseline(profile.restingIndexRatio)
         if persist {
+            // A fresh calibration sets the click dip; at launch the saved slider value wins
+            // (it already equals the calibration unless the user adjusted it afterwards).
+            indexDipThreshold = profile.indexDipThreshold
             CalibrationStore.save(profile)
         }
     }
@@ -946,7 +1034,19 @@ final class SpikeRuntime: ObservableObject {
             refreshStatus()
             if granted && startTrackingAfterGrant {
                 setTracking(true)
+                // Start was pressed before the camera was allowed: finish what it asked for.
+                if driveAfterCameraGrant && isTracking && accessibilityTrusted && !calibrationPhase.isActive {
+                    driveCursor = true
+                }
+                driveAfterCameraGrant = false
+                if calibrateAfterCameraGrant {
+                    calibrateAfterCameraGrant = false
+                    startCalibration()
+                }
             } else if !granted {
+                driveAfterCameraGrant = false
+                calibrateAfterCameraGrant = false
+                resumeDriveAfterCalibration = false
                 CursorController.openCameraSettings()
             }
         }
@@ -975,6 +1075,13 @@ final class SpikeRuntime: ObservableObject {
             reinstallEventMonitors()
             startCapture()
         } else {
+            if calibrationPhase.isActive {
+                // The camera going off ends tuning.
+                calibrationSession.cancel()
+                calibrationPhase = .idle
+                resumeDriveAfterCalibration = false
+                startedTrackingForCalibration = false
+            }
             captureSuspensionReasons.removeAll()
             isTracking = false
             driveCursor = false
@@ -1529,14 +1636,16 @@ final class SpikeRuntime: ObservableObject {
                 pinchRatioText = "—"
             }
             let updatedPhase = calibrationSession.ingest(frame: frame, timestamp: now)
-            calibrationPhase = updatedPhase
+            if calibrationPhase != updatedPhase { calibrationPhase = updatedPhase }
             gestureStateText = "Calibrating"
             if case .completed(let profile) = updatedPhase {
                 applyCalibration(profile, persist: true)
-                if resumeDriveAfterCalibration && accessibilityTrusted {
+                // "Try a click": hand control is on after tuning, even if tuning started from Off.
+                if accessibilityTrusted {
                     driveCursor = true
                 }
                 resumeDriveAfterCalibration = false
+                startedTrackingForCalibration = false
             }
             return
         }
@@ -2186,12 +2295,6 @@ enum FnSimulationKind {
     case optionSpace
 }
 
-enum StudioTab: String, CaseIterable, Identifiable {
-    case studio = "Studio"
-    case lab = "Lab"
-    var id: String { rawValue }
-}
-
 @main
 struct AirControlApp: App {
     @StateObject private var runtime = SpikeRuntime()
@@ -2206,59 +2309,33 @@ struct AirControlApp: App {
         .defaultSize(width: 660, height: 670)
 
         MenuBarExtra("AirControl", systemImage: runtime.isTracking ? "hand.raised.fill" : "hand.point.up.left") {
-            Button(runtime.isTracking ? "Stop AirControl" : "Start AirControl") {
-                // "Stop" must always turn the camera off, even in camera-only mode.
-                if runtime.isTracking {
-                    runtime.setTracking(false)
-                } else {
-                    runtime.togglePower()
+            if runtime.calibrationPhase.isActive {
+                Button("Cancel Tuning") { runtime.cancelCalibration() }
+            } else {
+                Button(runtime.isTracking && runtime.driveCursor ? "Stop Hand Control" : "Start Hand Control") {
+                    // "Stop" must always turn the camera off, even in camera-only mode.
+                    if runtime.isTracking && runtime.driveCursor {
+                        runtime.setTracking(false)
+                    } else {
+                        runtime.togglePower()
+                    }
                 }
+                .disabled(runtime.isTracking && !runtime.driveCursor && !runtime.accessibilityTrusted)
             }
-            Toggle("Drive Mouse Cursor", isOn: $runtime.driveCursor)
-                .disabled(!runtime.isTracking || !runtime.accessibilityTrusted)
-            if runtime.driveCursor {
-                Text("⌃⌥Esc stops hand control anytime")
-            }
-            if runtime.isTracking && runtime.isLowLight {
-                Text("Low light: gestures work better with more light")
+            if runtime.isTracking && !runtime.driveCursor {
+                Button("Turn Off Camera") { runtime.setTracking(false) }
             }
             if runtime.isTracking && runtime.driveCursor {
                 Button(runtime.isHandLocked ? "Unlock Hand Control" : "Lock Hand Control") {
                     runtime.setHandLocked(!runtime.isHandLocked)
                 }
+                Text("⌃⌥Esc stops hand control at any time")
             }
-            Toggle("Compact Wrist Reach", isOn: Binding(
-                get: { runtime.reachProfile == .compact },
-                set: { runtime.reachProfile = $0 ? .compact : .standard }
-            ))
-            Toggle("Radial Anchor Orb", isOn: $runtime.showShortcutOverlay)
-            Picker("Cursor Style", selection: $runtime.cursorStyle) {
-                ForEach(CursorStyle.allCases) { style in
-                    Text(style.displayName).tag(style)
-                }
-            }
-            Picker("Cursor Trail", selection: $runtime.cursorTrail) {
-                ForEach(CursorTrail.allCases) { trail in
-                    Text(trail.displayName).tag(trail)
-                }
-            }
-            Toggle("👌 Pinch & Hold → Radial Wheel", isOn: $runtime.enableRadialPinch)
-            Toggle("3× Dip to Dictate (fn ×2)", isOn: $runtime.enableTripleDipDictation)
-            Toggle("Pause Gestures While Typing", isOn: $runtime.pauseGesturesWhileTyping)
-            if Diagnostics.isEnabled {
-                Toggle("Record Session (for debugging)", isOn: $runtime.isRecordingSession)
-            }
-            if runtime.updater.isAvailable {
-                Button("Check for Updates…") {
-                    runtime.updater.checkForUpdates()
-                }
-                Toggle("Check for Updates Automatically", isOn: Binding(
-                    get: { runtime.updater.automaticallyChecks },
-                    set: { runtime.updater.automaticallyChecks = $0 }
-                ))
+            if runtime.isTracking && runtime.isLowLight {
+                Text("Low light: more light helps")
             }
             Divider()
-            Button("Open Radial Wheel (⌃⌥R)") {
+            Button("Shortcut Wheel (⌃⌥R)") {
                 runtime.openRadialWheelNearCursor()
             }
             if FeatureFlags.commandBar {
@@ -2266,15 +2343,31 @@ struct AirControlApp: App {
                     runtime.openCommandBar()
                 }
             }
-            Button("Reset Anchor Orb Position") {
-                runtime.radialWheel.resetOrbPosition()
-            }
-            .disabled(!runtime.radialWheel.isOrbVisible)
             Divider()
-            Button("Open AirControl Studio") {
+            Button("Open AirControl") {
+                runtime.studioTab = .home
                 openWindow(id: "studio")
                 NSApp.activate(ignoringOtherApps: true)
             }
+            Button("Gesture Guide") {
+                runtime.studioTab = .guide
+                openWindow(id: "studio")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            Button("Settings…") {
+                runtime.studioTab = .settings
+                openWindow(id: "studio")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            if Diagnostics.isEnabled {
+                Toggle("Record Session (for debugging)", isOn: $runtime.isRecordingSession)
+            }
+            if runtime.updater.isAvailable {
+                Button("Check for Updates…") {
+                    runtime.updater.checkForUpdates()
+                }
+            }
+            Divider()
             Button("Quit AirControl") {
                 runtime.setTracking(false)
                 NSApp.terminate(nil)
@@ -2286,29 +2379,44 @@ struct AirControlApp: App {
 struct AirControlStudioView: View {
     @ObservedObject var runtime: SpikeRuntime
     @ObservedObject var commandBar: CommandBarController
-    @State private var selectedTab: StudioTab = .studio
+
+    private var needsPermissions: Bool {
+        !runtime.accessibilityTrusted || runtime.cameraStatus != .authorized
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             headerBar
             Divider().opacity(0.5)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if !runtime.accessibilityTrusted || runtime.cameraStatus != .authorized {
+            if runtime.studioTab == .settings {
+                VStack(spacing: 0) {
+                    if needsPermissions {
                         permissionsAlertCard
+                            .padding([.horizontal, .top], 20)
                     }
-
-                    if selectedTab == .studio {
-                        studioContent
-                    } else {
-                        labContent
-                    }
+                    SettingsPage(runtime: runtime)
                 }
-                .padding(22)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if needsPermissions {
+                            permissionsAlertCard
+                        }
+                        switch runtime.studioTab {
+                        case .home, .settings: HomePage(runtime: runtime)
+                        case .guide: GuidePage(runtime: runtime)
+                        case .lab: labContent
+                        }
+                    }
+                    .padding(22)
+                }
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear {
+            if runtime.studioTab == .lab && !Diagnostics.isEnabled { runtime.studioTab = .home }
+        }
     }
 
     // MARK: - Header
@@ -2317,7 +2425,7 @@ struct AirControlStudioView: View {
         HStack(spacing: 14) {
             HStack(spacing: 9) {
                 Circle()
-                    .fill(runtime.driveCursor ? AirDesign.signal : (runtime.isTracking ? AirDesign.confirm : Color.secondary.opacity(0.35)))
+                    .fill(runtime.driveCursor && !runtime.isHandLocked ? AirDesign.confirm : (runtime.isTracking ? AirDesign.signal : Color.secondary.opacity(0.35)))
                     .frame(width: 8, height: 8)
                 Text("AirControl")
                     .font(.system(size: 15, weight: .semibold, design: .rounded))
@@ -2331,17 +2439,14 @@ struct AirControlStudioView: View {
 
             Spacer()
 
-            // The Lab tab holds developer tools; regular builds show the Studio only.
-            if Diagnostics.isEnabled {
-                Picker("", selection: $selectedTab) {
-                    ForEach(StudioTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
+            Picker("", selection: $runtime.studioTab) {
+                ForEach(StudioTab.visibleTabs) { tab in
+                    Text(tab.rawValue).tag(tab)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 148)
             }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: Diagnostics.isEnabled ? 280 : 220)
         }
         .padding(.horizontal, 22)
         .padding(.top, 14)
@@ -2349,63 +2454,61 @@ struct AirControlStudioView: View {
     }
 
     private var statusSummary: String {
-        if runtime.driveCursor {
-            if runtime.isHandLocked { return "Locked · Hold fist to wake" }
-            let light = runtime.isLowLight ? " · Low light, more light helps" : ""
-            return "Active · \(runtime.gestureStateText)\(light)"
-        }
-        if runtime.isTracking {
-            return "Camera Only"
-        }
-        return "Standby"
+        if runtime.calibrationPhase.isActive { return "Tuning" }
+        if runtime.driveCursor { return runtime.isHandLocked ? "Locked" : "On" }
+        if runtime.isTracking { return "Camera on" }
+        return "Off"
     }
 
     // MARK: - Permissions Strip (only shown when action is needed)
 
     private var permissionsAlertCard: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "lock.shield")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(AirDesign.signal)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Permissions required")
-                    .font(.system(size: 12.5, weight: .semibold))
-                Text(permissionSubtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            if runtime.cameraStatus != .authorized {
-                Button("Camera") {
-                    runtime.requestCameraAccess()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(AirDesign.signal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AirControl needs your permission")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(permissionSubtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
                 }
-                .controlSize(.small)
             }
-            if !runtime.accessibilityTrusted {
-                Button("Grant Accessibility") {
-                    runtime.requestAccessibilityAccess()
+            HStack(spacing: 8) {
+                if runtime.cameraStatus != .authorized {
+                    Button("Allow Camera") {
+                        runtime.requestCameraAccess()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AirDesign.signal)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AirDesign.signal)
-                .controlSize(.small)
-
-                Button("Reveal") {
-                    CursorController.revealAppInFinder()
+                if !runtime.accessibilityTrusted {
+                    Button("Allow Accessibility") {
+                        runtime.requestAccessibilityAccess()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AirDesign.signal)
+                    Button("Show in Finder") {
+                        CursorController.revealAppInFinder()
+                    }
+                    .help("If AirControl is missing from the Accessibility list, drag it in from Finder.")
                 }
-                .controlSize(.small)
+                Spacer()
+                Button {
+                    runtime.refreshStatus()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .help("Check again")
             }
-            Button {
-                runtime.refreshStatus()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.borderless)
-            .help("Refresh permission status")
+            .controlSize(.small)
+            .padding(.leading, 27)
         }
         .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(AirDesign.signal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -2415,324 +2518,12 @@ struct AirControlStudioView: View {
 
     private var permissionSubtitle: String {
         if runtime.cameraStatus != .authorized && !runtime.accessibilityTrusted {
-            return "Grant Camera and Accessibility access to control your pointer."
+            return "Camera to see your hand, Accessibility to move the pointer."
         }
         if runtime.cameraStatus != .authorized {
-            return "Grant Camera access to track hand gestures."
+            return "Camera access lets AirControl see your hand."
         }
-        return "Enable AirControl in Privacy & Security → Accessibility."
-    }
-
-    // MARK: - Primary Studio Tab
-
-    private var studioContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            // Hero: Architectural Hand Stage
-            ZStack(alignment: .bottomTrailing) {
-                TelemetryReader(telemetry: runtime.telemetry) { telemetry in
-                HandSkeletonPreviewView(
-                    frame: telemetry.latestHandFrame,
-                    pinchThreshold: runtime.pinchCloseThreshold,
-                    indexDipThreshold: telemetry.liveEffectiveDipThreshold,
-                    showActiveZone: runtime.movementMode == .absolute || runtime.movementMode == .indexPoint || runtime.movementMode == .mouseHand || runtime.calibrationPhase.isActive,
-                    zoneLabel: runtime.calibrationPhase.isActive ? "TRACE PAD" : (runtime.reachProfile == .compact ? "WRIST PAD" : "AIR PAD"),
-                    highlightMouseHand: runtime.movementMode == .mouseHand && !runtime.calibrationPhase.isActive,
-                    mouseHandStyle: runtime.mouseHandControlStyle,
-                    highlightPenTip: runtime.movementMode == .penPinch,
-                    highlightIndexPointer: runtime.movementMode == .indexPoint || runtime.calibrationPhase.isActive,
-                    activeZone: runtime.calibrationPhase.isActive
-                        ? previewActiveZone
-                        : (runtime.reachProfile == .compact
-                            ? ActiveZone(minX: 0.37, maxX: 0.63, minY: 0.35, maxY: 0.65)
-                            : previewActiveZone),
-                    statusBadge: runtime.calibrationPhase.isActive ? "Calibrating" : (runtime.isHandLocked ? "Locked · Hold Fist" : nil),
-                    scrollOrigin: telemetry.activeScrollOrigin
-                )
-                }
-                .frame(height: 206)
-
-                if runtime.isTracking {
-                    TelemetryReader(telemetry: runtime.telemetry) { telemetry in
-                    HStack(spacing: 8) {
-                        Text(String(format: "%.0f fps", telemetry.fps))
-                        Text("·")
-                            .foregroundStyle(.white.opacity(0.35))
-                        Text(String(format: "%.1f ms", telemetry.inferenceMs))
-                        if telemetry.lastActionText != "—" {
-                            Text("·")
-                                .foregroundStyle(.white.opacity(0.35))
-                            Text(telemetry.lastActionText)
-                                .foregroundStyle(.white.opacity(0.88))
-                        }
-                    }
-                    }
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.62))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.55), in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
-                    )
-                    .padding(10)
-                }
-            }
-
-            // Primary Action Row
-            HStack(spacing: 10) {
-                Button {
-                    runtime.togglePower()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: (runtime.isTracking && runtime.driveCursor) ? "stop.fill" : "play.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text((runtime.isTracking && runtime.driveCursor) ? "Pause AirControl" : "Start AirControl")
-                            .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .foregroundStyle((runtime.isTracking && runtime.driveCursor) ? Color.primary : Color.white)
-                    .background(
-                        (runtime.isTracking && runtime.driveCursor)
-                            ? AnyShapeStyle(Color.primary.opacity(0.10))
-                            : AnyShapeStyle(AirDesign.signal),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                (runtime.isTracking && runtime.driveCursor) ? AirDesign.hairline : Color.clear,
-                                lineWidth: 1
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(runtime.cameraStatus != .authorized)
-
-                if runtime.isTracking {
-                    Toggle("Cursor", isOn: $runtime.driveCursor)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .disabled(!runtime.accessibilityTrusted)
-                        .padding(.leading, 4)
-                }
-
-                Spacer()
-
-                Button {
-                    runtime.openRadialWheelNearCursor()
-                } label: {
-                    Label("Radial Wheel", systemImage: "circle.grid.2x2")
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-
-                if runtime.calibrationPhase.isActive {
-                    Button("Cancel") {
-                        runtime.cancelCalibration()
-                    }
-                    .buttonStyle(.bordered)
-                } else {
-                    Button("Calibrate") {
-                        runtime.startCalibration()
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(runtime.cameraStatus != .authorized)
-                }
-            }
-
-            calibrationBannerIfNeeded
-
-            // Restrained Precision Controls Surface
-            VStack(spacing: 14) {
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Wrist Reach")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Picker("Wrist Reach", selection: $runtime.reachProfile) {
-                            ForEach(CursorReachProfile.allCases, id: \.self) { profile in
-                                Text(profile.rawValue).tag(profile)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 196)
-                    }
-
-                    Spacer()
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Aim Assist")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Picker("Aim Assist", selection: $runtime.aimAssistStrength) {
-                            ForEach(AimAssistStrength.allCases, id: \.self) { level in
-                                Text(level.rawValue).tag(level)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 196)
-                    }
-                }
-
-                Divider().opacity(0.45)
-
-                HStack(spacing: 20) {
-                    sliderControl(
-                        title: "Pointer Speed",
-                        valueText: String(format: "%.2f×", runtime.trackpadSensitivity),
-                        value: $runtime.trackpadSensitivity,
-                        range: 0.8...5.0,
-                        step: 0.05
-                    )
-
-                    if runtime.movementMode == .mouseHand && runtime.mouseHandControlStyle == .wholeHand {
-                        sliderControl(
-                            title: "Index Dip",
-                            valueText: String(format: "%.2f", runtime.indexDipThreshold),
-                            value: $runtime.indexDipThreshold,
-                            range: 0.55...0.82,
-                            step: 0.01
-                        )
-                    } else {
-                        sliderControl(
-                            title: "Pinch Click",
-                            valueText: String(format: "%.2f", runtime.pinchCloseThreshold),
-                            value: $runtime.pinchCloseThreshold,
-                            range: 0.14...0.36,
-                            step: 0.01
-                        )
-                    }
-                }
-
-                Divider().opacity(0.45)
-
-                HStack(spacing: 14) {
-                    Toggle("Anchor Orb", isOn: $runtime.showShortcutOverlay)
-                    Toggle("👌 Wheel", isOn: $runtime.enableRadialPinch)
-                    Toggle("3× Dictate", isOn: $runtime.enableTripleDipDictation)
-                    Toggle("Audio", isOn: $runtime.enableClickSound)
-                    Toggle("Reticle", isOn: $runtime.showCursorRing)
-
-                    Spacer()
-
-                    Picker("Camera", selection: Binding(
-                        get: { runtime.selectedCameraID },
-                        set: { runtime.selectCamera($0) }
-                    )) {
-                        ForEach(runtime.availableCameras) { camera in
-                            Text(camera.name).tag(camera.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .frame(width: 158)
-                }
-                .font(.system(size: 12, weight: .medium))
-                .toggleStyle(.checkbox)
-            }
-            .padding(16)
-            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(AirDesign.hairline, lineWidth: 1)
-            )
-
-            // Cursor Style Gallery — pick how the hand cursor looks.
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Cursor")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text("\(runtime.cursorStyle.displayName) · \(runtime.cursorStyle.tagline)")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    HStack(spacing: 7) {
-                        ForEach(CursorAccent.allCases) { accent in
-                            Button {
-                                runtime.cursorAccent = accent
-                            } label: {
-                                Circle()
-                                    .fill(accent.color)
-                                    .frame(width: 16, height: 16)
-                                    .overlay(Circle().strokeBorder(Color.black.opacity(0.18), lineWidth: 0.5))
-                                    .padding(2.5)
-                                    .overlay(
-                                        Circle().strokeBorder(
-                                            runtime.cursorAccent == accent ? Color.primary.opacity(0.75) : .clear,
-                                            lineWidth: 1.5
-                                        )
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .help(accent.displayName)
-                        }
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    ForEach(CursorStyle.allCases) { style in
-                        cursorStyleTile(style)
-                    }
-                }
-                .opacity(runtime.showCursorRing ? 1 : 0.45)
-
-                HStack(spacing: 10) {
-                    Text("Trail")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Picker("Trail", selection: $runtime.cursorTrail) {
-                        ForEach(CursorTrail.allCases) { trail in
-                            Text(trail.displayName).tag(trail)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 360)
-                    Spacer()
-                    if runtime.cursorStyle == .comet && runtime.cursorTrail == .off {
-                        Text("Comet keeps its ribbon")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if !runtime.showCursorRing {
-                    Text("Reticle is off — turn it on to see your cursor style.")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(16)
-            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(AirDesign.hairline, lineWidth: 1)
-            )
-
-            // Monochrome Gesture Reference Strip (clean 4-gesture core)
-            if runtime.mouseHandControlStyle == .indexFinger {
-                HStack(spacing: 10) {
-                    gestureTile(icon: "hand.point.up.left", title: "Index Glide", detail: "Point · Open Pause")
-                    gestureTile(icon: "hand.pinch", title: "Thumb Tap", detail: "Side Tap or Pinch")
-                    gestureTile(icon: "arrow.up.and.down", title: "Two Fingers", detail: "120 Hz Scroll")
-                    gestureTile(icon: "lock.fill", title: "Hold Fist 1s", detail: "Pause · Lock / Wake")
-                }
-            } else {
-                HStack(spacing: 10) {
-                    gestureTile(icon: "hand.point.up.left", title: "Index Dip", detail: "Click · 2× · 3× Mic")
-                    gestureTile(icon: "arrow.up.and.down", title: "Two Fingers", detail: "120 Hz Scroll")
-                    gestureTile(icon: "circle.grid.2x2", title: "Anchor Orb", detail: "Radial Wheel · ⌃⌥R")
-                    gestureTile(icon: "lock.fill", title: "Hold Fist 1s", detail: "Pause · Lock / Wake")
-                }
-            }
-        }
+        return "Turn on AirControl in Privacy & Security → Accessibility."
     }
 
     // MARK: - Developer Lab Tab (Milestone 0 Diagnostics & Practice)
@@ -2904,135 +2695,6 @@ struct AirControlStudioView: View {
                 .strokeBorder(AirDesign.hairline, lineWidth: 1)
         )
         }
-    }
-
-    @ViewBuilder
-    private var calibrationBannerIfNeeded: some View {
-        if runtime.calibrationPhase.isActive {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(runtime.calibrationPhase.title)
-                        .font(.system(size: 12, weight: .semibold))
-                    Spacer()
-                    Text("\(Int((runtime.calibrationPhase.progress * 100).rounded()))%")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                ProgressView(value: runtime.calibrationPhase.progress)
-                    .tint(AirDesign.signal)
-            }
-            .padding(12)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
-        } else if case .failed(let message) = runtime.calibrationPhase {
-            HStack {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(AirDesign.signal)
-                Spacer()
-                Button("Retry") {
-                    runtime.startCalibration()
-                }
-                .controlSize(.small)
-            }
-            .padding(10)
-            .background(AirDesign.signal.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-        } else if let profile = runtime.savedCalibration {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(AirDesign.confirm)
-                    .font(.caption)
-                Text(profile.summaryText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Reset") {
-                    runtime.resetCalibration()
-                }
-                .buttonStyle(.borderless)
-                .font(.caption)
-            }
-            .padding(.horizontal, 4)
-        }
-    }
-
-    private func sliderControl(
-        title: String,
-        valueText: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        step: Double
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(valueText)
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.primary)
-            }
-            Slider(value: value, in: range, step: step)
-                .tint(AirDesign.signal)
-        }
-    }
-
-    private func cursorStyleTile(_ style: CursorStyle) -> some View {
-        let selected = runtime.cursorStyle == style
-        return Button {
-            runtime.cursorStyle = style
-        } label: {
-            VStack(spacing: 6) {
-                CursorStylePreview(style: style, accent: runtime.cursorAccent, trail: runtime.cursorTrail)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 64)
-                    .background(AirDesign.stageBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                Text(style.displayName)
-                    .font(.system(size: 11, weight: selected ? .semibold : .medium, design: .rounded))
-                    .foregroundStyle(selected ? .primary : .secondary)
-            }
-            .padding(5)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(selected ? runtime.cursorAccent.color.opacity(0.10) : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(selected ? runtime.cursorAccent.color.opacity(0.85) : AirDesign.hairline, lineWidth: selected ? 1.5 : 1)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("\(style.displayName) — \(style.tagline)")
-    }
-
-    private func gestureTile(icon: String, title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.primary)
-            Text(title)
-                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-            Text(detail)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(11)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(AirDesign.hairline, lineWidth: 1)
-        )
-    }
-
-    private var previewActiveZone: ActiveZone {
-        if case .step3ComfortPad(_, let liveBounds) = runtime.calibrationPhase, let liveBounds {
-            return liveBounds
-        }
-        return runtime.comfortPadBounds
     }
 
     private var commandBarSection: some View {

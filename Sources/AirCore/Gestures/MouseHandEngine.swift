@@ -225,8 +225,20 @@ public struct MouseHandEngine: Sendable {
 
     /// Effective index-dip threshold adapted to the user's natural resting hand posture.
     public var effectiveIndexDipThreshold: Double {
-        let relativeDrop = max(0.11, 0.90 - config.indexDipThreshold)
-        return min(max(adaptiveIndexBaseline - relativeDrop, 0.48), 0.82)
+        let relativeDrop = max(Self.minimumIndexDipDrop, 0.90 - config.indexDipThreshold)
+        // Always at least `minimumIndexDipDrop` below the resting finger, however high it rests.
+        return min(max(adaptiveIndexBaseline - relativeDrop, 0.48), adaptiveIndexBaseline - Self.minimumIndexDipDrop)
+    }
+
+    /// Smallest dip (in index-extension ratio) that can ever click.
+    public static let minimumIndexDipDrop = 0.11
+    /// Resting index-extension ratios the adaptive baseline learns from.
+    public static let restingIndexRange: ClosedRange<Double> = 0.70...1.12
+
+    /// Starts the adaptive resting-finger baseline from a calibrated value, so clicks match
+    /// the user's hand immediately instead of after a second or two of adapting.
+    public mutating func seedIndexBaseline(_ resting: Double) {
+        adaptiveIndexBaseline = min(max(resting, Self.restingIndexRange.lowerBound), Self.restingIndexRange.upperBound)
     }
 
     /// Effective index-release hysteresis threshold adapted to the user's resting posture.
@@ -922,7 +934,7 @@ public struct MouseHandEngine: Sendable {
 
         if !isIndexFingerMode, case .open = leftState, case .open = rightState, !isNearThumbPinch,
            let idxRatio = metrics.indexExtensionRatio,
-           idxRatio >= 0.70, idxRatio <= 1.12 {
+           Self.restingIndexRange.contains(idxRatio) {
             let delta = prevIdxRatio.map { abs(idxRatio - $0) } ?? 0
             if delta <= 0.035 {
                 adaptiveIndexBaseline = adaptiveIndexBaseline * 0.96 + idxRatio * 0.04

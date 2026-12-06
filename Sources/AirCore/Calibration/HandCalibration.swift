@@ -1,79 +1,127 @@
 import CoreGraphics
 import Foundation
 
-/// Personalized hand-tracking calibration saved per user.
+/// Personal tuning for the default Whole Hand style, measured from the user's own hand.
+///
+/// It sets how far the index finger has to dip to click and how close thumb and index must come
+/// for a pinch. It never changes pointer speed: that stays the user's own choice.
 public struct CalibrationProfile: Sendable, Codable, Equatable {
+    /// Index-extension ratio (`indexTip↔wrist / middleTip↔wrist`) of the relaxed open hand.
+    public let restingIndexRatio: Double
+    /// Typical index-extension ratio at the bottom of a deliberate click dip.
+    public let dippedIndexRatio: Double
+    /// Value for `MouseHandConfig.indexDipThreshold` that puts the engine's adaptive click point
+    /// partway between the relaxed and dipped finger.
+    public let indexDipThreshold: Double
+    /// Thumb+index pinch ratio of the relaxed open hand.
     public let openPinchRatio: Double
+    /// Thumb+index pinch ratio of a firm pinch.
     public let closedPinchRatio: Double
-    public let closeThreshold: Double
-    public let openThreshold: Double
-    public let comfortPadBounds: ActiveZone
-    public let recommendedSensitivity: Double
+    /// Pinch ratio at or below which a pinch starts (shortcut wheel, Index Finger clicks).
+    public let pinchCloseThreshold: Double
+    /// Pinch ratio at or above which a pinch ends.
+    public let pinchOpenThreshold: Double
     public let calibratedAt: Date
 
     public init(
+        restingIndexRatio: Double,
+        dippedIndexRatio: Double,
+        indexDipThreshold: Double,
         openPinchRatio: Double,
         closedPinchRatio: Double,
-        closeThreshold: Double,
-        openThreshold: Double,
-        comfortPadBounds: ActiveZone,
-        recommendedSensitivity: Double,
+        pinchCloseThreshold: Double,
+        pinchOpenThreshold: Double,
         calibratedAt: Date = Date()
     ) {
+        self.restingIndexRatio = restingIndexRatio
+        self.dippedIndexRatio = dippedIndexRatio
+        self.indexDipThreshold = indexDipThreshold
         self.openPinchRatio = openPinchRatio
         self.closedPinchRatio = closedPinchRatio
-        self.closeThreshold = closeThreshold
-        self.openThreshold = openThreshold
-        self.comfortPadBounds = comfortPadBounds
-        self.recommendedSensitivity = recommendedSensitivity
+        self.pinchCloseThreshold = pinchCloseThreshold
+        self.pinchOpenThreshold = pinchOpenThreshold
         self.calibratedAt = calibratedAt
     }
 
+    /// Plain-language summary for the app.
     public var summaryText: String {
-        String(
-            format: "Calibrated · Pinch %.2f (open %.2f / closed %.2f) · Speed %.1fx",
-            closeThreshold,
-            openPinchRatio,
-            closedPinchRatio,
-            recommendedSensitivity
-        )
+        "Tuned to your hand on \(calibratedAt.formatted(date: .abbreviated, time: .omitted))"
     }
+
+    /// The `indexDipThreshold` that makes the engine's adaptive click point land at `target`
+    /// for a hand resting at `resting`. Mirrors `MouseHandEngine.effectiveIndexDipThreshold`
+    /// (`resting - max(0.11, 0.90 - threshold)`), clamped to the range the app's slider offers.
+    public static func dipThreshold(resting: Double, clickAt target: Double) -> Double {
+        let drop = max(resting - target, MouseHandEngine.minimumIndexDipDrop)
+        return min(max(0.90 - drop, dipThresholdRange.lowerBound), dipThresholdRange.upperBound)
+    }
+
+    /// Useful `indexDipThreshold` values: above 0.79 the engine's minimum dip takes over anyway.
+    public static let dipThresholdRange: ClosedRange<Double> = 0.55...0.79
 }
 
-/// Interactive step state for the 3-step (~5s) personal calibration flow.
+/// Steps of the guided calibration (about 10 seconds).
 public enum CalibrationPhase: Sendable, Equatable {
     case idle
-    case step1OpenPoint(progress: Double)
-    case step2FirmPinch(waitingForPinch: Bool, progress: Double)
-    case step3ComfortPad(progress: Double, liveBounds: ActiveZone?)
+    /// Step 1: hold the hand open and relaxed.
+    case relaxedHand(progress: Double, handVisible: Bool)
+    /// Step 2: dip the index finger three times, like clicking.
+    case indexDips(completed: Int, isDipping: Bool)
+    /// Step 3: pinch thumb and index together and hold.
+    case pinch(waitingForPinch: Bool, progress: Double)
     case completed(CalibrationProfile)
     case failed(String)
 
+    public static let requiredDips = 3
+
     public var isActive: Bool {
         switch self {
-        case .step1OpenPoint, .step2FirmPinch, .step3ComfortPad:
+        case .relaxedHand, .indexDips, .pinch:
             return true
         default:
             return false
         }
     }
 
+    /// 1-based step number while active.
+    public var stepNumber: Int? {
+        switch self {
+        case .relaxedHand: return 1
+        case .indexDips: return 2
+        case .pinch: return 3
+        default: return nil
+        }
+    }
+
     public var title: String {
         switch self {
         case .idle:
-            return "Ready to calibrate"
-        case .step1OpenPoint:
-            return "Step 1 of 3 · Point naturally (☝️) and hold steady"
-        case .step2FirmPinch(let waiting, _):
-            return waiting
-                ? "Step 2 of 3 · Now pinch thumb + index firmly (🤏) and hold"
-                : "Step 2 of 3 · Hold your pinch steady…"
-        case .step3ComfortPad:
-            return "Step 3 of 3 · Draw a small comfortable box (your Air Trackpad)"
+            return "Tune AirControl to your hand"
+        case .relaxedHand(_, let visible):
+            return visible ? "Hold your hand open and relaxed" : "Raise your open hand in front of the camera"
+        case .indexDips(let done, _):
+            return "Dip your index finger, like a click (\(done) of \(Self.requiredDips))"
+        case .pinch(let waiting, _):
+            return waiting ? "Pinch your thumb and index finger together" : "Hold the pinch…"
         case .completed:
-            return "Calibration complete!"
+            return "Tuned to your hand"
         case .failed(let message):
             return message
+        }
+    }
+
+    public var instruction: String {
+        switch self {
+        case .relaxedHand:
+            return "Keep your fingers loose, the way you'd hold them while moving the pointer."
+        case .indexDips:
+            return "Bend just your index finger down and back up, the way you'd click. Keep the other fingers relaxed."
+        case .pinch:
+            return "Touch thumb and index fingertip firmly. This is the pinch that opens the shortcut wheel."
+        case .completed:
+            return "Clicks and pinches now match your hand. Try a click."
+        default:
+            return ""
         }
     }
 
@@ -81,11 +129,11 @@ public enum CalibrationPhase: Sendable, Equatable {
         switch self {
         case .idle, .failed:
             return 0
-        case .step1OpenPoint(let p):
+        case .relaxedHand(let p, _):
             return p / 3.0
-        case .step2FirmPinch(_, let p):
-            return (1.0 + p) / 3.0
-        case .step3ComfortPad(let p, _):
+        case .indexDips(let done, _):
+            return (1.0 + Double(done) / Double(Self.requiredDips)) / 3.0
+        case .pinch(_, let p):
             return (2.0 + p) / 3.0
         case .completed:
             return 1.0
@@ -93,154 +141,202 @@ public enum CalibrationPhase: Sendable, Equatable {
     }
 }
 
-/// Deterministic, frame-driven 3-step calibration state machine.
+/// Deterministic, frame-driven calibration state machine. Uses the same finger measurements as
+/// `MouseHandEngine`, so what it learns maps directly onto how clicks are detected.
 public struct CalibrationSession: Sendable {
     public private(set) var phase: CalibrationPhase = .idle
 
-    private let openDuration: TimeInterval = 1.2
-    private let pinchDuration: TimeInterval = 1.0
-    private let padDuration: TimeInterval = 2.2
+    private let relaxedDuration: TimeInterval = 1.5
+    private let pinchHoldDuration: TimeInterval = 0.8
+    /// Give up on the dip step after this long without three dips.
+    private let dipStepTimeout: TimeInterval = 25
+    private let pinchStepTimeout: TimeInterval = 20
 
     private var stepStartTime: TimeInterval?
-    private var openSamples: [Double] = []
-    private var closedSamples: [Double] = []
-    private var measuredOpenRatio: Double = 0.70
-    private var measuredClosedRatio: Double = 0.20
-    private var computedCloseThreshold: Double = 0.25
-    private var computedOpenThreshold: Double = 0.37
+    private var restingIndexSamples: [Double] = []
+    private var openPinchSamples: [Double] = []
+    private var restingIndexRatio: Double = 0.90
+    private var openPinchRatio: Double = 0.70
 
-    private var padLeadInStart: TimeInterval?
-    private var padPoints: [CGPoint] = []
+    private var dipMinimums: [Double] = []
+    private var currentDipMinimum: Double?
+    /// Consecutive frames below the dip line; one noisy frame is not a dip.
+    private var framesBelowDipLine = 0
+    private var dipStepStart: TimeInterval?
+
+    private var pinchSamples: [Double] = []
+    private var pinchStepStart: TimeInterval?
 
     public init() {}
 
     public mutating func start() {
-        stepStartTime = nil
-        openSamples = []
-        closedSamples = []
-        padLeadInStart = nil
-        padPoints = []
-        phase = .step1OpenPoint(progress: 0)
+        reset()
+        phase = .relaxedHand(progress: 0, handVisible: false)
     }
 
     public mutating func cancel() {
-        stepStartTime = nil
-        openSamples = []
-        closedSamples = []
-        padLeadInStart = nil
-        padPoints = []
+        reset()
         phase = .idle
+    }
+
+    private mutating func reset() {
+        stepStartTime = nil
+        restingIndexSamples = []
+        openPinchSamples = []
+        dipMinimums = []
+        currentDipMinimum = nil
+        framesBelowDipLine = 0
+        dipStepStart = nil
+        pinchSamples = []
+        pinchStepStart = nil
     }
 
     @discardableResult
     public mutating func ingest(frame: HandFrame?, timestamp: TimeInterval) -> CalibrationPhase {
         guard phase.isActive else { return phase }
-        guard let frame else { return phase }
 
         switch phase {
-        case .step1OpenPoint:
-            guard let ratio = frame.pinchRatio(between: .thumbTip, and: .indexTip) else {
-                return phase
-            }
-            if stepStartTime == nil {
-                stepStartTime = timestamp
-            }
-            openSamples.append(ratio)
-            let elapsed = max(0, timestamp - (stepStartTime ?? timestamp))
-            let progress = min(elapsed / openDuration, 1.0)
-            if elapsed >= openDuration && openSamples.count >= 8 {
-                measuredOpenRatio = Self.median(openSamples)
-                stepStartTime = nil
-                closedSamples = []
-                phase = .step2FirmPinch(waitingForPinch: true, progress: 0)
-            } else {
-                phase = .step1OpenPoint(progress: progress)
-            }
-
-        case .step2FirmPinch:
-            guard let ratio = frame.pinchRatio(between: .thumbTip, and: .indexTip) else {
-                return phase
-            }
-            // Wait until the user brings thumb + index visibly closer before counting the 1.0s hold.
-            let pinchEngageCutoff = max(measuredOpenRatio * 0.78, 0.36)
-            if stepStartTime == nil {
-                if ratio <= pinchEngageCutoff {
-                    stepStartTime = timestamp
-                    closedSamples.append(ratio)
-                    phase = .step2FirmPinch(waitingForPinch: false, progress: 0.05)
-                } else {
-                    phase = .step2FirmPinch(waitingForPinch: true, progress: 0)
-                }
-                return phase
-            }
-
-            closedSamples.append(ratio)
-            let elapsed = max(0, timestamp - (stepStartTime ?? timestamp))
-            let progress = min(elapsed / pinchDuration, 1.0)
-            if elapsed >= pinchDuration && closedSamples.count >= 6 {
-                measuredClosedRatio = Self.median(closedSamples)
-                let gap = measuredOpenRatio - measuredClosedRatio
-                guard gap >= 0.08 else {
-                    phase = .failed("Open (\(String(format: "%.2f", measuredOpenRatio))) and pinched (\(String(format: "%.2f", measuredClosedRatio))) were too close — pinch firmly and retry.")
-                    return phase
-                }
-                let closeT = min(max(measuredClosedRatio + gap * 0.36, 0.14), 0.36)
-                let openT = min(max(measuredClosedRatio + gap * 0.64, closeT + 0.08), 0.60)
-                computedCloseThreshold = closeT
-                computedOpenThreshold = openT
-
-                stepStartTime = nil
-                padLeadInStart = timestamp
-                padPoints = []
-                phase = .step3ComfortPad(progress: 0, liveBounds: nil)
-            } else {
-                phase = .step2FirmPinch(waitingForPinch: false, progress: progress)
-            }
-
-        case .step3ComfortPad:
-            guard let ptr = frame.indexPointerPoint() else { return phase }
-            let ratio = frame.pinchRatio(between: .thumbTip, and: .indexTip) ?? measuredOpenRatio
-
-            // Short lead-in until user releases the pinch from Step 2 (or 0.5s elapses).
-            if stepStartTime == nil {
-                let leadElapsed = timestamp - (padLeadInStart ?? timestamp)
-                if ratio >= computedOpenThreshold * 0.85 || leadElapsed >= 0.5 {
-                    stepStartTime = timestamp
-                } else {
-                    return phase
-                }
-            }
-
-            padPoints.append(ptr)
-            let liveBounds = Self.computeBounds(from: padPoints)
-            let elapsed = max(0, timestamp - (stepStartTime ?? timestamp))
-            let progress = min(elapsed / padDuration, 1.0)
-
-            if elapsed >= padDuration && padPoints.count >= 10 {
-                let finalBounds = liveBounds ?? ActiveZone(minX: 0.35, maxX: 0.65, minY: 0.35, maxY: 0.65)
-                let spanX = finalBounds.maxX - finalBounds.minX
-                let spanY = finalBounds.maxY - finalBounds.minY
-                let effectiveSpan = max(max(spanX, spanY), 0.10)
-                let recommendedSpeed = min(max(0.50 / effectiveSpan, 1.30), 3.60)
-
-                let profile = CalibrationProfile(
-                    openPinchRatio: measuredOpenRatio,
-                    closedPinchRatio: measuredClosedRatio,
-                    closeThreshold: computedCloseThreshold,
-                    openThreshold: computedOpenThreshold,
-                    comfortPadBounds: finalBounds,
-                    recommendedSensitivity: recommendedSpeed
-                )
-                phase = .completed(profile)
-            } else {
-                phase = .step3ComfortPad(progress: progress, liveBounds: liveBounds)
-            }
-
+        case .relaxedHand:
+            ingestRelaxed(frame: frame, timestamp: timestamp)
+        case .indexDips:
+            ingestDips(frame: frame, timestamp: timestamp)
+        case .pinch:
+            ingestPinch(frame: frame, timestamp: timestamp)
         default:
             break
         }
-
         return phase
+    }
+
+    // MARK: Step 1 · relaxed open hand
+
+    private mutating func ingestRelaxed(frame: HandFrame?, timestamp: TimeInterval) {
+        guard let frame else {
+            // Hand left the frame: start the hold again when it comes back.
+            stepStartTime = nil
+            restingIndexSamples = []
+            openPinchSamples = []
+            phase = .relaxedHand(progress: 0, handVisible: false)
+            return
+        }
+        let metrics = MouseHandEngine.measure(frame: frame)
+        guard metrics.isOpenHand, let index = metrics.indexExtensionRatio,
+              MouseHandEngine.restingIndexRange.contains(index) else {
+            stepStartTime = nil
+            restingIndexSamples = []
+            openPinchSamples = []
+            phase = .relaxedHand(progress: 0, handVisible: false)
+            return
+        }
+        if stepStartTime == nil { stepStartTime = timestamp }
+        restingIndexSamples.append(index)
+        if let pinch = metrics.thumbIndexPinchRatio { openPinchSamples.append(pinch) }
+
+        let elapsed = max(0, timestamp - (stepStartTime ?? timestamp))
+        if elapsed >= relaxedDuration && restingIndexSamples.count >= 8 {
+            restingIndexRatio = Self.median(restingIndexSamples)
+            openPinchRatio = openPinchSamples.isEmpty ? 0.70 : Self.median(openPinchSamples)
+            stepStartTime = nil
+            dipStepStart = timestamp
+            phase = .indexDips(completed: 0, isDipping: false)
+        } else {
+            phase = .relaxedHand(progress: min(elapsed / relaxedDuration, 1), handVisible: true)
+        }
+    }
+
+    // MARK: Step 2 · three index dips
+
+    private mutating func ingestDips(frame: HandFrame?, timestamp: TimeInterval) {
+        if let start = dipStepStart, timestamp - start > dipStepTimeout {
+            phase = .failed("Couldn't see three clear dips. Bend just your index finger a little further and try again.")
+            return
+        }
+        guard let frame, let index = MouseHandEngine.measure(frame: frame).indexExtensionRatio else {
+            // Hand gone or closed: an unfinished dip doesn't count.
+            currentDipMinimum = nil
+            framesBelowDipLine = 0
+            phase = .indexDips(completed: dipMinimums.count, isDipping: false)
+            return
+        }
+        // A dip must bend clearly past the smallest dip the engine can click on (0.11), held for
+        // two frames, and ends once the finger is nearly straight again.
+        let enterBelow = restingIndexRatio - (MouseHandEngine.minimumIndexDipDrop + 0.03)
+        let exitAbove = restingIndexRatio - 0.06
+
+        if let minimum = currentDipMinimum {
+            if index >= exitAbove {
+                dipMinimums.append(minimum)
+                currentDipMinimum = nil
+                framesBelowDipLine = 0
+            } else {
+                currentDipMinimum = min(minimum, index)
+            }
+        } else if index <= enterBelow {
+            framesBelowDipLine += 1
+            if framesBelowDipLine >= 2 { currentDipMinimum = index }
+        } else {
+            framesBelowDipLine = 0
+        }
+
+        if dipMinimums.count >= CalibrationPhase.requiredDips {
+            pinchStepStart = timestamp
+            stepStartTime = nil
+            pinchSamples = []
+            phase = .pinch(waitingForPinch: true, progress: 0)
+        } else {
+            phase = .indexDips(completed: dipMinimums.count, isDipping: currentDipMinimum != nil)
+        }
+    }
+
+    // MARK: Step 3 · firm pinch
+
+    private mutating func ingestPinch(frame: HandFrame?, timestamp: TimeInterval) {
+        if let start = pinchStepStart, timestamp - start > pinchStepTimeout {
+            phase = .failed("Couldn't see a pinch. Touch thumb and index fingertip together and try again.")
+            return
+        }
+        guard let frame, let ratio = MouseHandEngine.measure(frame: frame).thumbIndexPinchRatio else {
+            return
+        }
+        // A real pinch is clearly tighter than the relaxed hand.
+        let engageBelow = min(openPinchRatio * 0.65, 0.30)
+        guard ratio <= engageBelow else {
+            stepStartTime = nil
+            pinchSamples = []
+            phase = .pinch(waitingForPinch: true, progress: 0)
+            return
+        }
+        if stepStartTime == nil { stepStartTime = timestamp }
+        pinchSamples.append(ratio)
+        let elapsed = max(0, timestamp - (stepStartTime ?? timestamp))
+        if elapsed >= pinchHoldDuration && pinchSamples.count >= 6 {
+            phase = .completed(makeProfile(closedPinch: Self.median(pinchSamples)))
+        } else {
+            phase = .pinch(waitingForPinch: false, progress: min(elapsed / pinchHoldDuration, 1))
+        }
+    }
+
+    private func makeProfile(closedPinch: Double) -> CalibrationProfile {
+        let dipped = Self.median(dipMinimums)
+        // Click halfway down the user's deliberate dip: deep enough to ignore finger jitter,
+        // shallow enough that lazier everyday dips still reach it.
+        let clickAt = dipped + (restingIndexRatio - dipped) * 0.5
+        let dipThreshold = CalibrationProfile.dipThreshold(resting: restingIndexRatio, clickAt: clickAt)
+
+        let gap = max(openPinchRatio - closedPinch, 0.10)
+        let close = min(max(closedPinch + gap * 0.36, 0.14), 0.32)
+        // The pinch must end before the fingers are back at their relaxed spread.
+        let open = min(max(closedPinch + gap * 0.64, close + 0.08), 0.50, max(openPinchRatio - 0.04, close + 0.05))
+
+        return CalibrationProfile(
+            restingIndexRatio: restingIndexRatio,
+            dippedIndexRatio: dipped,
+            indexDipThreshold: dipThreshold,
+            openPinchRatio: openPinchRatio,
+            closedPinchRatio: closedPinch,
+            pinchCloseThreshold: close,
+            pinchOpenThreshold: open
+        )
     }
 
     private static func median(_ values: [Double]) -> Double {
@@ -252,38 +348,16 @@ public struct CalibrationSession: Sendable {
         }
         return (sorted[mid - 1] + sorted[mid]) * 0.5
     }
-
-    private static func computeBounds(from points: [CGPoint]) -> ActiveZone? {
-        guard !points.isEmpty else { return nil }
-        var minX = 1.0
-        var maxX = 0.0
-        var minY = 1.0
-        var maxY = 0.0
-        for p in points {
-            minX = min(minX, p.x)
-            maxX = max(maxX, p.x)
-            minY = min(minY, p.y)
-            maxY = max(maxY, p.y)
-        }
-        let cx = (minX + maxX) * 0.5
-        let cy = (minY + maxY) * 0.5
-        let halfW = max((maxX - minX) * 0.5, 0.06)
-        let halfH = max((maxY - minY) * 0.5, 0.06)
-
-        return ActiveZone(
-            minX: min(max(cx - halfW, 0.05), 0.85),
-            maxX: min(max(cx + halfW, 0.15), 0.95),
-            minY: min(max(cy - halfH, 0.05), 0.85),
-            maxY: min(max(cy + halfH, 0.15), 0.95)
-        )
-    }
 }
 
 /// Persists the user's `CalibrationProfile` in `UserDefaults`.
 public enum CalibrationStore {
-    private static let storageKey = "com.aircontrol.calibrationProfile.v1"
+    /// v2: Whole Hand dip + pinch tuning. v1 (pinch + comfort pad + pointer speed) is discarded.
+    private static let storageKey = "com.aircontrol.calibrationProfile.v2"
+    private static let legacyKeys = ["com.aircontrol.calibrationProfile.v1"]
 
     public static func load() -> CalibrationProfile? {
+        for key in legacyKeys { UserDefaults.standard.removeObject(forKey: key) }
         guard let data = UserDefaults.standard.data(forKey: storageKey) else {
             return nil
         }
