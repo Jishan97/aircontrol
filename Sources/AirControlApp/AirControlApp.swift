@@ -2042,6 +2042,10 @@ final class SpikeRuntime: ObservableObject {
                     radialWheel.closeWheel()
                     targetHighlightOverlay.hide()
                     activeTargetHighlight = nil
+                } else {
+                    // Waking after a long lock: find the hand afresh on the whole frame instead of
+                    // trusting a zoom window from before the pause.
+                    captureService.resetHandTracking()
                 }
                 CursorController.dispatch(event, playSound: enableClickSound)
             }

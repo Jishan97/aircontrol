@@ -65,6 +65,13 @@ public final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampl
         reducedRate.withLock { $0 = reduced }
     }
 
+    /// Forgets where the hand was (zoom window, controlling hand) so the next frame searches the
+    /// whole image. Used when hand control wakes from the fist lock.
+    public func resetHandTracking() {
+        let tracker = self.tracker
+        frameQueue.async { tracker.resetTracking() }
+    }
+
     // Low-light detection state (capture queue only).
     private var frameCounter = 0
     private var smoothedLuma: Double = -1
@@ -156,6 +163,16 @@ public final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampl
             guard let captureDevice = device else {
                 self.reportInterruption("No camera found")
                 return
+            }
+
+            // Center Stage pans and zooms the picture to follow your face. Hand tracking turns
+            // image motion into cursor motion, so a re-framing camera moves the pointer under a
+            // still hand. Keep the frame fixed for AirControl (this doesn't affect other apps).
+            if AVCaptureDevice.centerStageControlMode != .app {
+                AVCaptureDevice.centerStageControlMode = .app
+            }
+            if AVCaptureDevice.isCenterStageEnabled {
+                AVCaptureDevice.isCenterStageEnabled = false
             }
 
             let newSession = AVCaptureSession()

@@ -81,3 +81,28 @@ struct VisionHandTrackerEdgeTests {
         #expect(VisionHandTracker.stabilizedRegion(current: current, candidate: candidate, handBox: hand) == current)
     }
 }
+
+@Suite("Zoom window is re-checked against the full frame")
+struct VisionHandTrackerFullFrameCheckTests {
+    @Test func fullFrameNeverNeedsARecheck() {
+        #expect(!VisionHandTracker.needsFullFrameCheck(zoomed: false, now: 100, lastFullFrame: 0))
+    }
+
+    @Test func freshZoomWindowIsTrusted() {
+        #expect(!VisionHandTracker.needsFullFrameCheck(zoomed: true, now: 100.4, lastFullFrame: 100))
+    }
+
+    @Test func zoomWindowHeldTooLongIsRechecked() {
+        // e.g. a false "hand" inside the crop kept it alive through a long fist lock.
+        #expect(VisionHandTracker.needsFullFrameCheck(zoomed: true, now: 101.0, lastFullFrame: 100))
+        #expect(VisionHandTracker.needsFullFrameCheck(zoomed: true, now: 700, lastFullFrame: 100))
+    }
+
+    @Test func clockGoingBackwardsForcesARecheck() {
+        #expect(VisionHandTracker.needsFullFrameCheck(zoomed: true, now: 50, lastFullFrame: 100))
+    }
+
+    @Test func afterResetTheFirstZoomedFrameIsRechecked() {
+        #expect(VisionHandTracker.needsFullFrameCheck(zoomed: true, now: 5, lastFullFrame: -.infinity))
+    }
+}

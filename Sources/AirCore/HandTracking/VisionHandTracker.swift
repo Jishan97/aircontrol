@@ -32,11 +32,19 @@ public final class VisionHandTracker: @unchecked Sendable {
 
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         var usedRegion = regionOfInterest
+        // A zoom window is only dropped when nothing is found inside it, so a false "hand" in the
+        // crop (skin, sleeve, background) could hold it forever while the real hand moves outside,
+        // and the cursor would follow that noise. Look at the whole frame again every so often.
+        if Self.needsFullFrameCheck(zoomed: usedRegion != nil, now: timestamp, lastFullFrame: lastFullFrameTime) {
+            usedRegion = nil
+        }
+        if usedRegion == nil { lastFullFrameTime = timestamp }
         var observations = perform(with: handler, region: usedRegion)
         if observations.isEmpty, usedRegion != nil {
             // Lost inside the zoom window (fast move, hand left it): retry once on the full frame.
             regionOfInterest = nil
             usedRegion = nil
+            lastFullFrameTime = timestamp
             observations = perform(with: handler, region: nil)
         }
         let observation = chooseHand(from: observations, region: usedRegion, timestamp: timestamp)
@@ -121,6 +129,17 @@ public final class VisionHandTracker: @unchecked Sendable {
         regionOfInterest = nil
         lastHandCenter = nil
         lastHandCenterTime = -1
+        lastFullFrameTime = -.infinity
+    }
+
+    /// When the whole frame was last searched (Vision timestamps).
+    private var lastFullFrameTime: TimeInterval = -.infinity
+    /// Longest a zoom window is trusted before the whole frame is searched again.
+    static let fullFrameCheckInterval: TimeInterval = 1.0
+
+    static func needsFullFrameCheck(zoomed: Bool, now: TimeInterval, lastFullFrame: TimeInterval) -> Bool {
+        // A clock that went backwards (another camera's timestamps) also forces a fresh look.
+        zoomed && (now - lastFullFrame >= fullFrameCheckInterval || now < lastFullFrame)
     }
 
     private func perform(with handler: VNImageRequestHandler, region: CGRect?) -> [VNHumanHandPoseObservation] {
